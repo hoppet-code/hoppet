@@ -122,6 +122,7 @@ contains
         call compare_info()
       end do
     end if
+    if (ok) call compare_whole_set()
     write(*, '(a,t33,i8,3es11.1)', advance='no') name, ndone, worst
     do k = 1, 3
       if (worst(k) <= tol(k)) cycle          ! also false for NaN
@@ -132,6 +133,36 @@ contains
     print '(a)', merge('  ok    ', '  FAILED', ok)
     if (.not. ok) nfailed = nfailed + 1
   contains
+    !! the same set as lhagrid_set, against its single members
+    subroutine compare_whole_set()
+      type(lhagrid_set) :: set
+      type(lhagrid_pdf) :: one
+      real(dp), allocatable :: res(:)
+      real(dp) :: x, q2, f, d
+      integer  :: i, j, k, step
+      call set%load(name)
+      if (set%status == lhagrid_err_notfound) return              ! incomplete installation
+      if (set%status /= 0) then
+        call complain(set%message)
+        return
+      end if
+      allocate(res(0:set%size-1))
+      step = merge(1, max(1, set%size - 1), all_members)
+      d = 0
+      do j = 0, set%size - 1, step
+        call one%load(name, j)
+        do i = 1, 400
+          x  = 10.0_dp**(-10*modulo(i*0.618033988749895_dp, 1.0_dp))
+          q2 = 10.0_dp**(-1 + 11*modulo(i*0.754877666246693_dp, 1.0_dp))
+          k  = one%pid(1 + mod(i, one%nfl))
+          f  = one%eval_pid(k, x, q2)
+          call set%eval_pid(k, x, q2, res)
+          d  = max(d, abs(res(j) - f)/max(1.0_dp, abs(f)), abs(set%eval_member_pid(j, k, x, q2) - f)/max(1.0_dp, abs(f)))
+        end do
+      end do
+      if (.not. d < 1e-12_dp) call complain('the set does not agree with its members')
+    end subroutine compare_whole_set
+
     !! what LHAPDF's Fortran interface tells about a member
     subroutine compare_info()
       type(lhagrid_info) :: info

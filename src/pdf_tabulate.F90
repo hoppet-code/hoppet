@@ -4,6 +4,7 @@
 ! and nQ respectively for various interpolation assumptions to be
 ! correct, avoiding the need for runtime checks
 #include "inc/pdf_tabulate.inc"
+#include "inc/hoppet_config.inc"
 
 !-----------------------------------------------------------
 !! Module to make tabulation easy
@@ -35,7 +36,9 @@ module pdf_tabulate
   !use pdf_tabulate_types
   !-- needed only for EvolvePdfTable [separate it out one day?]
   use qcd_coupling; use evolution; use dglap_holders
-  use, intrinsic :: iso_c_binding, only: c_double
+#ifdef HOPPET_USE_CUSTOM_MATHFUNCTIONS
+  use custom_mathfunctions, only: init_custom_mathfunctions, loglog, expexp
+#endif
   implicit none
   private
 
@@ -108,6 +111,8 @@ module pdf_tabulate
   !! used in various contexts for deciding when an interval is
   !! sufficiently small that it can be ignored...
   real(dp), parameter :: min_dlnlnQ_singleQ = 1e-10_dp
+  !! Q may exceed the end of a table by this much in lnlnQ, because of rounding
+  real(dp), parameter :: lnlnQ_rounding = 1e-14_dp
   integer, public :: def_lnlnQ_order = 4
   !! the max_lnlnQ_order is used in certain hard-coded array sizes
   !! so that they can be created on the stack rather than the heap,
@@ -223,12 +228,6 @@ module pdf_tabulate
 
   public :: EvalPdfTable_yQ_interface, EvalPdfTable_yQf_interface, EvalPdfTable1D_yQ_interface
 
-  interface
-    real(c_double) function loglog_c(x) bind(c, name='loglog')
-      import :: c_double
-      real(c_double), value :: x
-    end function loglog_c
-  end interface
 
 contains
 
@@ -262,6 +261,9 @@ contains
     ! clear memory if the table was already allocated
     if (tab%allocated) call Delete(tab)
 
+#ifdef HOPPET_USE_CUSTOM_MATHFUNCTIONS
+    call init_custom_mathfunctions()
+#endif
     tab%grid = grid
     tab%lambda_eff = min(half*Qmin, default_lambda_eff)
     tab%lambda_eff_inv = 1.0/tab%lambda_eff
@@ -427,7 +429,10 @@ contains
     call Delete(tab)
     tab%dlnlnQ = zero ! will no longer be useful...
 
-    tab%nflo = NfAtQ(coupling, invlnln(tab,tab%lnlnQ_min))
+    ! If a threshold is exactly at the start of the table, the lower nf is
+    ! needed, for a segment with a single point. Going slightly lower makes
+    ! this independent of rounding.
+    tab%nflo = NfAtQ(coupling, invlnln(tab,tab%lnlnQ_min - min_dlnlnQ_singleQ))
     tab%nfhi = NfAtQ(coupling, invlnln(tab,tab%lnlnQ_max))
 
     allocate(tab%seginfo(tab%nflo:tab%nfhi))
@@ -1305,7 +1310,9 @@ contains
     if (lnlnQ < tab%lnlnQ_min) then
       lnlnQ = tab%lnlnQ_min
     else if (lnlnQ > tab%lnlnQ_max) then
-      call wae_error("EvalPdfTable_yQf_order2","Q was too large",dbleval=Q)
+      if (lnlnQ > tab%lnlnQ_max + lnlnQ_rounding) &
+           call wae_error("EvalPdfTable_yQf_order2","Q was too large",dbleval=Q)
+      lnlnQ = tab%lnlnQ_max
     endif
     if (.not. tab%nf_info_associated) call wae_error("EvalPdfTable_yQf_order2",&
          &"tab%nf_info_associated was not set")
@@ -1921,8 +1928,11 @@ contains
     if (Q < tab%lambda_eff) then
        lnln = -1e300_dp
     else
-       !lnln = real(loglog_c(real(Q*tab%lambda_eff_inv, c_double)), kind=dp)
+#ifdef HOPPET_USE_CUSTOM_MATHFUNCTIONS
+       lnln = loglog(Q*tab%lambda_eff_inv)
+#else
        lnln = log(log(Q*tab%lambda_eff_inv))
+#endif
     end if
   end function lnln
 
@@ -1932,7 +1942,11 @@ contains
     real(dp),     intent(in) :: lnlnQ
     real(dp)                 :: invlnln
 
+#ifdef HOPPET_USE_CUSTOM_MATHFUNCTIONS
+    invlnln = expexp(lnlnQ)*tab%lambda_eff
+#else
     invlnln = exp(exp(lnlnQ))*tab%lambda_eff
+#endif
   end function invlnln
 
   !-----------------------------------------------------------------

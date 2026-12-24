@@ -16,6 +16,21 @@ as = pdf%alphas(Q**2)
 
 Each procedure can also be called as a plain one, for example `call lhagrid_eval(pdf, x, Q**2, res)`. Members are independent objects and can be evaluated from several threads.
 
+## All members at once
+
+For PDF uncertainties, `lhagrid_set` holds all members on one common grid. The position of a point in the grid and its interpolation weights are then worked out only once.
+
+```fortran
+type(lhagrid_set) :: set
+call set%load('PDF4LHC21_40')
+allocate(res(0:set%size-1))
+call set%eval_pid(21, x, Q**2, res)                ! the gluon, all members
+f3 = set%eval_member_pid(3, 21, x, Q**2)           ! the gluon, member 3
+as = set%members(3)%alphas(Q**2)                   ! alpha_s and metadata of member 3
+```
+
+All members must have the same knots and flavours; otherwise `status` is `lhagrid_err_unsupported`. Nothing is cached, so evaluation is safe from several threads. A program that asks for one member after the other at the same point should keep the results of `eval_pid` itself.
+
 ## Information about sets
 
 `lhagrid_info` holds the metadata without the grid. `lhagrid_pdf` extends it, so a loaded PDF has the same components.

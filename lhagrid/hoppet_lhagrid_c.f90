@@ -176,4 +176,79 @@ contains
     pid(1:pdf%nfl) = pdf%pid
   end subroutine c_grid_knots
 
+  !------------------------- whole sets -------------------------
+
+  recursive function get_set(h) result(set)
+    type(c_ptr), intent(in) :: h
+    type(lhagrid_set), pointer :: set
+    call c_f_pointer(h, set)
+  end function get_set
+
+  recursive type(c_ptr) function c_set_open(name) result(h) bind(c, name='hoppet_lhagrid_set_open')
+    character(kind=c_char), intent(in) :: name(*)
+    type(lhagrid_set), pointer :: set
+    allocate(set)
+    call lhagrid_set_load(set, to_fortran(name))
+    h = c_loc(set)
+  end function c_set_open
+
+  recursive subroutine c_set_close(h) bind(c, name='hoppet_lhagrid_set_close')
+    type(c_ptr), value :: h
+    type(lhagrid_set), pointer :: set
+    if (.not. c_associated(h)) return
+    set => get_set(h)
+    deallocate(set)
+  end subroutine c_set_close
+
+  recursive integer(c_int) function c_set_status(h) bind(c, name='hoppet_lhagrid_set_status')
+    type(c_ptr), value :: h
+    type(lhagrid_set), pointer :: set
+    set => get_set(h)
+    c_set_status = set%status
+  end function c_set_status
+
+  recursive integer(c_int) function c_set_message(h, buf, buflen) bind(c, name='hoppet_lhagrid_set_message')
+    type(c_ptr), value :: h
+    character(kind=c_char), intent(out) :: buf(*)
+    integer(c_int), value :: buflen
+    type(lhagrid_set), pointer :: set
+    set => get_set(h)
+    c_set_message = to_c(set%message, buf, buflen)
+  end function c_set_message
+
+  recursive integer(c_int) function c_set_size(h) bind(c, name='hoppet_lhagrid_set_size')
+    type(c_ptr), value :: h
+    type(lhagrid_set), pointer :: set
+    set => get_set(h)
+    c_set_size = set%size
+  end function c_set_size
+
+  recursive type(c_ptr) function c_set_member(h, member) result(m) bind(c, name='hoppet_lhagrid_set_member')
+    type(c_ptr), value :: h
+    integer(c_int), value :: member
+    type(lhagrid_set), pointer :: set
+    set => get_set(h)
+    m = c_null_ptr
+    if (member >= 0 .and. member < set%size) m = c_loc(set%members(member))
+  end function c_set_member
+
+  recursive subroutine c_set_eval_pid(h, id, x, q2, res) bind(c, name='hoppet_lhagrid_set_eval_pid')
+    type(c_ptr), value :: h
+    integer(c_int), value :: id
+    real(c_double), value :: x, q2
+    real(c_double), intent(out) :: res(*)
+    type(lhagrid_set), pointer :: set
+    set => get_set(h)
+    call lhagrid_set_eval_pid(set, int(id), x, q2, res(1:set%size))
+  end subroutine c_set_eval_pid
+
+  recursive real(c_double) function c_set_eval_member_pid(h, member, id, x, q2) bind(c, name='hoppet_lhagrid_set_eval_member_pid')
+    type(c_ptr), value :: h
+    integer(c_int), value :: member, id
+    real(c_double), value :: x, q2
+    type(lhagrid_set), pointer :: set
+    set => get_set(h)
+    c_set_eval_member_pid = lhagrid_set_eval_member_pid(set, int(member), int(id), x, q2)
+  end function c_set_eval_member_pid
+
 end module hoppet_lhagrid_c

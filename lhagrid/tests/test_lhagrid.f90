@@ -1,6 +1,6 @@
 !! Tests of the grid reader that need neither LHAPDF nor any installed set:
 !! they write small synthetic sets below ./lhagrid_test_sets and check what is
-!! read back. The set Syn is left there for test_lhagrid_c.
+!! read back. The sets Syn and Pair are left there for test_lhagrid_c.
 program test_lhagrid
   use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
   use, intrinsic :: ieee_arithmetic
@@ -46,6 +46,7 @@ program test_lhagrid
   call write_set('Syn', set_info, grid('PdfType: error'//nl//'Format: lhagrid1'//nl//'OrderQCD: 1'//nl), 1)
 
   call test_valid_set()
+  call test_set()
   call test_info()
   call test_environment()
   call test_numbers()
@@ -246,6 +247,54 @@ contains
     end do
     call check(nbad == 0, 'evaluation from several threads')
   end subroutine test_valid_set
+
+  !! all members on one grid: the same numbers as from the single members
+  subroutine test_set()
+    type(lhagrid_set) :: set
+    type(lhagrid_pdf) :: p(0:1)
+    real(dp) :: x, q2, one, all2(2)
+    integer  :: i, j, k, m, nbad, pids(7)
+    pids = [ids, 5]                                        ! 5 is not in the grid
+    ! member 1 differs in its first value only
+    call write_set('Pair', set_info, dat, 0)
+    call write_set('Pair', set_info, replaced(dat, v1, ' 7.0'), 1)
+    call set%load('Pair')
+    call check(set%status == 0 .and. set%size == 2, 'load a set: '//set%message)
+    if (set%status /= 0) return
+    nbad = 0
+    do m = 0, 1
+      call p(m)%load('Pair', m)
+    end do
+    do i = 0, 60                                           ! in and around the grid
+      x = 10.0_dp**(-6 + 0.1_dp*i)
+      do j = 0, 60
+        q2 = 0.1_dp*10.0_dp**(0.15_dp*j)
+        do k = 1, size(pids)
+          call set%eval_pid(pids(k), x, q2, all2)
+          do m = 0, 1
+            one = p(m)%eval_pid(pids(k), x, q2)
+            if (abs(all2(m+1) - one) > 1e-12_dp*max(1.0_dp, abs(one))) nbad = nbad + 1
+            if (abs(set%eval_member_pid(m, pids(k), x, q2) - one) > 1e-12_dp*max(1.0_dp, abs(one))) nbad = nbad + 1
+          end do
+        end do
+      end do
+    end do
+    call check(nbad == 0, 'set and single members agree')
+    call set%eval_pid(-2, xs(1), 1.0_dp, all2)
+    call check(abs(all2(2) - 7) < 1e-12_dp .and. abs(all2(1) - all2(2)) > 0.1_dp, 'members are distinct')
+    call check(set%members(1)%alphas(4.0_dp) == p(1)%alphas(4.0_dp), 'alpha_s of a member')
+    call check(set%members(1)%member == 1, 'number of a member')
+    call check(ieee_is_nan(set%members(0)%eval_pid(1, 0.1_dp, 100.0_dp)), 'NaN without a grid')
+    call check(ieee_is_nan(set%eval_member_pid(2, 1, 0.1_dp, 100.0_dp)), 'NaN for a missing member')
+
+    call write_set('Differ', set_info, dat, 0)
+    call write_set('Differ', set_info, 'ForcePositive: 1'//nl//dat, 1)
+    call set%load('Differ')
+    call check(set%status == lhagrid_err_unsupported .and. set%size == 0 .and. &
+         index(set%message, 'different grids') > 0, 'members with different grids: '//set%message)
+    call set%load('NoSuchSet')
+    call check(set%status == lhagrid_err_notfound, 'missing set')
+  end subroutine test_set
 
   !! the information as components, for a set and for its members
   subroutine test_info()

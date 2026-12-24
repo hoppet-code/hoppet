@@ -55,6 +55,23 @@ double hoppet_lhagrid_quark_mass(void *pdf, int id);
 void hoppet_lhagrid_grid_size(void *pdf, int *nx, int *nq, int *nfl);
 void hoppet_lhagrid_grid_knots(void *pdf, double *x, double *q, int *pid);
 
+/// All members of a set on one common grid, for PDF uncertainties: position and
+/// weights of a point are worked out once for all members. Usage and status as
+/// for _open. Fails with status 3 if the grids of the members differ.
+void *hoppet_lhagrid_set_open(const char *set_name);
+void hoppet_lhagrid_set_close(void *set);
+int hoppet_lhagrid_set_status(void *set);
+int hoppet_lhagrid_set_message(void *set, char *buf, int buflen);
+/// Number of members
+int hoppet_lhagrid_set_size(void *set);
+/// Metadata and alpha_s of a member: a handle for the functions above, except
+/// that _eval and _eval_pid give NaN. It belongs to the set, so do not close
+/// it. NULL if there is no such member.
+void *hoppet_lhagrid_set_member(void *set, int member);
+/// x*f(x,Q^2) for one PDG id: of all members, with size() results, or of one
+void hoppet_lhagrid_set_eval_pid(void *set, int id, double x, double q2, double *res);
+double hoppet_lhagrid_set_eval_member_pid(void *set, int member, int id, double x, double q2);
+
 #ifdef __cplusplus
 }
 #endif

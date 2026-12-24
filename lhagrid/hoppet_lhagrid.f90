@@ -18,10 +18,12 @@
 !! looked up first in the member's header, then in the set's .info file,
 !! then in lhapdf.conf.
 !!
-!! Two types are provided. Their procedures can be called either way:
+!! Three types are provided. Their procedures can be called either way:
 !! "call pdf%eval(x,q2,res)" or "call lhagrid_eval(pdf,x,q2,res)".
 !!   lhagrid_info   what is known about a set or member, without its grid
 !!   lhagrid_pdf    extends lhagrid_info by the grid of one member
+!!   lhagrid_set    all members of a set on one common grid. Position and
+!!                  weights of a point are worked out once for all members.
 !======================================================================
 module hoppet_lhagrid
   use, intrinsic :: iso_c_binding,   only: dp => c_double
@@ -104,12 +106,30 @@ module hoppet_lhagrid
     procedure :: has_alphas  => lhagrid_has_alphas
   end type lhagrid_pdf
 
+  !! All members of a set, which must have the same knots and flavours
+  type, public :: lhagrid_set
+    integer :: status = -1                          !< as in lhagrid_info
+    character(len=:), allocatable :: message
+    integer :: size = 0                             !< number of members
+    !! (0:size-1): metadata and alpha_s of each member. Their grids are in the
+    !! set, so that evaluating them gives NaN; use the set's procedures.
+    type(lhagrid_pdf), allocatable :: members(:)
+    !! knots and flavours as for one member, but with coefficients for all: the
+    !! first index of c is member+1 + size*(flavour-1)
+    type(lhagrid_pdf), private :: grid
+  contains
+    procedure :: load            => lhagrid_set_load
+    procedure :: eval_pid        => lhagrid_set_eval_pid
+    procedure :: eval_member_pid => lhagrid_set_eval_member_pid
+  end type lhagrid_set
+
   integer, parameter, public :: lhagrid_err_notfound    = 1  !< set or member not found
   integer, parameter, public :: lhagrid_err_format      = 2  !< malformed file
   integer, parameter, public :: lhagrid_err_unsupported = 3  !< valid, but not handled here
 
   public :: lhagrid_load_info, lhagrid_data_path
   public :: lhagrid_load, lhagrid_eval, lhagrid_eval_pid, lhagrid_alphas
+  public :: lhagrid_set_load, lhagrid_set_eval_pid, lhagrid_set_eval_member_pid
   public :: lhagrid_has_flavour, lhagrid_has_alphas, lhagrid_quark_mass
   public :: lhagrid_get_string, lhagrid_get_real, lhagrid_get_int, lhagrid_get_reals
 
@@ -150,6 +170,87 @@ contains
     self%force_positive = lhagrid_get_int(self, 'ForcePositive', 0)
     self%status = 0
   end subroutine lhagrid_load
+
+  !! Load all members of a set. Fails with lhagrid_err_unsupported if their
+  !! grids differ in knots or flavours.
+  subroutine lhagrid_set_load(self, set_name)
+    class(lhagrid_set), intent(inout) :: self
+    character(len=*),   intent(in)    :: set_name
+    integer, parameter :: nblock = 16
+    type(lhagrid_info) :: info
+    integer :: n, m, m0, m1, f, p, ix, iq
+    logical :: ok
+    if (allocated(self%members)) deallocate(self%members)
+    call reset_info(self%grid)
+    call reset_grid(self%grid)
+    self%size = 0
+    call lhagrid_load_info(info, set_name)
+    self%status  = info%status
+    self%message = info%message
+    if (self%status /= 0) return
+    n = info%num_members
+    if (n < 1) then
+      self%status  = lhagrid_err_format
+      self%message = trim(set_name)//': no NumMembers'
+      return
+    end if
+
+    allocate(self%members(0:n-1))
+    do m0 = 0, n-1, nblock             ! in blocks, to limit the memory needed
+      m1 = min(m0 + nblock, n) - 1
+      do m = m0, m1
+        associate (pdf => self%members(m), g => self%grid)
+          call lhagrid_load(pdf, set_name, m)
+          self%status  = pdf%status
+          self%message = pdf%message
+          if (self%status /= 0) exit
+          if (m == 0) then
+            g%x     = pdf%x
+            g%logx  = pdf%logx
+            g%q     = pdf%q
+            g%q2    = pdf%q2
+            g%logq2 = pdf%logq2
+            g%pid   = pdf%pid
+            g%nx    = pdf%nx
+            g%nq    = pdf%nq
+            g%nfl   = pdf%nfl
+            g%slot  = pdf%slot
+            g%force_positive = pdf%force_positive
+            allocate(g%c(n*g%nfl, 4, g%nx-1, g%nq))
+          end if
+          ok = pdf%nx == g%nx .and. pdf%nq == g%nq .and. pdf%nfl == g%nfl .and. &
+               pdf%force_positive == g%force_positive
+          if (ok) ok = all(pdf%x == g%x) .and. all(pdf%q == g%q) .and. all(pdf%pid == g%pid)
+          if (.not. ok) then
+            self%status  = lhagrid_err_unsupported
+            self%message = trim(set_name)//': the members have different grids'
+            exit
+          end if
+        end associate
+      end do
+      if (self%status /= 0) exit
+      do iq = 1, self%grid%nq
+        do ix = 1, self%grid%nx - 1
+          do p = 1, 4
+            do f = 1, self%grid%nfl
+              do m = m0, m1
+                self%grid%c(m+1 + n*(f-1), p, ix, iq) = self%members(m)%c(f, p, ix, iq)
+              end do
+            end do
+          end do
+        end do
+      end do
+      do m = m0, m1
+        deallocate(self%members(m)%c)
+      end do
+    end do
+    if (self%status /= 0) then
+      deallocate(self%members)
+      call reset_grid(self%grid)
+      return
+    end if
+    self%size = n
+  end subroutine lhagrid_set_load
 
   !! Information only: about the set, or about a member if one is given
   subroutine lhagrid_load_info(self, set_name, member)
@@ -195,7 +296,8 @@ contains
     pdf%force_positive = 0
     if (allocated(pdf%x))     deallocate(pdf%x, pdf%pid)
     if (allocated(pdf%logx))  deallocate(pdf%logx)
-    if (allocated(pdf%q))     deallocate(pdf%q, pdf%c)
+    if (allocated(pdf%q))     deallocate(pdf%q)
+    if (allocated(pdf%c))     deallocate(pdf%c)
     if (allocated(pdf%q2))    deallocate(pdf%q2, pdf%logq2)
     if (allocated(pdf%as_q2)) deallocate(pdf%as_q2, pdf%as_logq2, pdf%as_val, pdf%as_dlo, pdf%as_dhi)
   end subroutine reset_grid
@@ -629,6 +731,42 @@ contains
     end if
   end function lhagrid_eval_pid
 
+  !! x*f(x,Q^2) of all members, res(1) being member 0, for one PDG id
+  pure recursive subroutine lhagrid_set_eval_pid(set, id, x, q2, res)
+    class(lhagrid_set), intent(in)  :: set
+    integer,            intent(in)  :: id
+    real(dp),           intent(in)  :: x, q2
+    real(dp),           intent(out) :: res(set%size)
+    integer :: k
+    k = find_slot(set%grid, id)
+    if (k == 0) then
+      res = 0
+    else
+      call eval_slots(set%grid, x, q2, (k-1)*set%size + 1, k*set%size, res)
+    end if
+  end subroutine lhagrid_set_eval_pid
+
+  !! x*f(x,Q^2) of one member; NaN if the set does not have it
+  pure recursive function lhagrid_set_eval_member_pid(set, member, id, x, q2) result(res)
+    class(lhagrid_set), intent(in) :: set
+    integer,            intent(in) :: member, id
+    real(dp),           intent(in) :: x, q2
+    real(dp) :: res, f(1)
+    integer  :: k
+    if (member < 0 .or. member >= set%size) then
+      res = ieee_value(1.0_dp, ieee_quiet_nan)
+      return
+    end if
+    k = find_slot(set%grid, id)
+    if (k == 0) then
+      res = 0
+    else
+      k = (k-1)*set%size + member + 1
+      call eval_slots(set%grid, x, q2, k, k, f)
+      res = f(1)
+    end if
+  end function lhagrid_set_eval_member_pid
+
   pure recursive integer function find_slot(pdf, id) result(k)
     class(lhagrid_pdf), intent(in) :: pdf
     integer,           intent(in) :: id
@@ -655,7 +793,10 @@ contains
     real(dp),          intent(in)  :: x, q2
     integer,           intent(in)  :: k1, k2
     real(dp),          intent(out) :: res(k1:k2)
-    if (.not. (x > 0 .and. x <= pdf%x(pdf%nx) .and. q2 > 0 .and. q2 <= huge(q2))) then
+    logical :: ok
+    ok = allocated(pdf%c)              ! not for the members of a lhagrid_set
+    if (ok) ok = x > 0 .and. x <= pdf%x(pdf%nx) .and. q2 > 0 .and. q2 <= huge(q2)
+    if (.not. ok) then
       res = ieee_value(1.0_dp, ieee_quiet_nan)
       return
     end if

@@ -34,6 +34,20 @@ int main(void) {
   CHECK(x[0] == 1e-4 && x[5] == 1 && q[3] == 3 && q[4] == 3 && q[10] == 5000 && pid[2] == 21);
   hoppet_lhagrid_close(p);
 
+  p = hoppet_lhagrid_set_open("Pair");
+  CHECK(hoppet_lhagrid_set_status(p) == 0 && hoppet_lhagrid_set_size(p) == 2);
+  if (hoppet_lhagrid_set_status(p) != 0) return 1;
+  hoppet_lhagrid_set_eval_pid(p, -2, 1e-4, 1., res);
+  CHECK(fabs(res[1] - 7) < 1e-13 && res[0] != res[1]);
+  CHECK(hoppet_lhagrid_set_eval_member_pid(p, 1, -2, 1e-4, 1.) == res[1]);
+  CHECK(fabs(hoppet_lhagrid_alphas(hoppet_lhagrid_set_member(p, 1), 4.) - 0.4) < 1e-14);
+  CHECK(hoppet_lhagrid_set_member(p, 2) == NULL && hoppet_lhagrid_set_member(p, -1) == NULL);
+  hoppet_lhagrid_set_close(p);
+  p = hoppet_lhagrid_set_open("NoSuchSet");
+  CHECK(hoppet_lhagrid_set_status(p) == 1 && hoppet_lhagrid_set_size(p) == 0);
+  CHECK(hoppet_lhagrid_set_message(p, buf, 64) > 0 && !strncmp(buf, "NoSuchSet: ", 11));
+  hoppet_lhagrid_set_close(p);
+
   p = hoppet_lhagrid_open("NoSuchSet", 0);
   CHECK(hoppet_lhagrid_status(p) == 1);
   CHECK(hoppet_lhagrid_message(p, buf, 64) > 0 && !strncmp(buf, "NoSuchSet: ", 11));
