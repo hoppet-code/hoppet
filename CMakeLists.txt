@@ -57,6 +57,7 @@ option(HOPPET_BUILD_PYINTERFACE       "Build Python interface." OFF)
 option(HOPPET_BUILD_PYWHEELS          "Build Python wheels. (developer option)" OFF)
 option(HOPPET_ENABLE_FPES             "Enable trapping for the floating point exceptions." OFF)
 option(HOPPET_BUILD_TESTDIR           "Enable build of the code in the test directory." OFF)
+option(HOPPET_BUILD_LHAGRID           "Build the hoppet_lhagrid library, which reads LHAPDF grids without LHAPDF." ON)
 option(HOPPET_ENABLE_N3LO_FORTRAN_MTM "Compile-in N3LO fortran mass-thresholds." ON)
 set(HOPPET_DYNLIB_NAME "hoppet" CACHE STRING "Dynamic library name (to override default)")
 
@@ -243,6 +244,7 @@ message(STATUS "HOPPET: HOPPET_BUILD_PYWHEELS=${HOPPET_BUILD_PYWHEELS}")
 message(STATUS "HOPPET: HOPPET_ENABLE_TESTING=${HOPPET_ENABLE_TESTING}")
 message(STATUS "HOPPET: HOPPET_BUILD_BENCHMARK=${HOPPET_BUILD_BENCHMARK}")
 message(STATUS "HOPPET: HOPPET_BUILD_TESTDIR=${HOPPET_BUILD_TESTDIR}")
+message(STATUS "HOPPET: HOPPET_BUILD_LHAGRID=${HOPPET_BUILD_LHAGRID}")
 message(STATUS "HOPPET: HOPPET_ENABLE_FPES=${HOPPET_ENABLE_FPES}")
 message(STATUS "HOPPET: HOPPET_ENABLE_DEBUG: ${HOPPET_ENABLE_DEBUG}")
 message(STATUS "HOPPET: HOPPET_ENABLE_N3LO_FORTRAN_MTM: ${HOPPET_ENABLE_N3LO_FORTRAN_MTM}")
@@ -408,6 +410,10 @@ add_library(hoppet::hoppet_static ALIAS hoppet_static)
 if (HOPPET_ENABLE_TESTING)
   ENABLE_TESTING()
   add_subdirectory(unit-tests)
+endif()
+
+if (HOPPET_BUILD_LHAGRID)
+  add_subdirectory(lhagrid)
 endif()
 
 # Examples =============================================================
@@ -664,7 +670,12 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/share/hoppet/cmake/hoppetConfig.cmake
 #  file(CREATE_LINK \"libhoppet.a\" \"\${libdir}/libhoppet_v1.a\" SYMBOLIC)
 #")
 install(TARGETS ${HOPPET_DYNLIB_NAME} hoppet_static  EXPORT hoppetTargets DESTINATION ${CMAKE_INSTALL_LIBDIR})
-install(DIRECTORY ${PROJECT_BINARY_DIR}/${CMAKE_INSTALL_INCLUDEDIR}/hoppet DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/ )
+if (NOT HOPPET_BUILD_LHAGRID)
+  # .mod files left from an earlier configuration of the same build directory
+  set(HOPPET_INSTALL_EXCLUDE PATTERN "hoppet_lhagrid*.mod" EXCLUDE)
+endif()
+install(DIRECTORY ${PROJECT_BINARY_DIR}/${CMAKE_INSTALL_INCLUDEDIR}/hoppet DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/
+  ${HOPPET_INSTALL_EXCLUDE})
 install(FILES ${PROJECT_SOURCE_DIR}/src/hoppet.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/ )
 install(FILES ${PROJECT_BINARY_DIR}/bin/hoppet-config 
                                 DESTINATION ${CMAKE_INSTALL_BINDIR} 
