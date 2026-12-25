@@ -57,6 +57,8 @@ option(HOPPET_BUILD_PYINTERFACE       "Build Python interface." OFF)
 option(HOPPET_BUILD_PYWHEELS          "Build Python wheels. (developer option)" OFF)
 option(HOPPET_ENABLE_FPES             "Enable trapping for the floating point exceptions." OFF)
 option(HOPPET_BUILD_TESTDIR           "Enable build of the code in the test directory." OFF)
+option(HOPPET_BUILD_LHAGRID           "Build the hoppet_lhagrid library, which reads LHAPDF grids without LHAPDF." ON)
+option(HOPPET_USE_CUSTOM_MATHFUNCTIONS "Use faster log(log()) and exp(exp()) in PDF tables, see docs/custom-mathfunctions.md." OFF)
 option(HOPPET_ENABLE_N3LO_FORTRAN_MTM "Compile-in N3LO fortran mass-thresholds." ON)
 set(HOPPET_DYNLIB_NAME "hoppet" CACHE STRING "Dynamic library name (to override default)")
 
@@ -243,6 +245,8 @@ message(STATUS "HOPPET: HOPPET_BUILD_PYWHEELS=${HOPPET_BUILD_PYWHEELS}")
 message(STATUS "HOPPET: HOPPET_ENABLE_TESTING=${HOPPET_ENABLE_TESTING}")
 message(STATUS "HOPPET: HOPPET_BUILD_BENCHMARK=${HOPPET_BUILD_BENCHMARK}")
 message(STATUS "HOPPET: HOPPET_BUILD_TESTDIR=${HOPPET_BUILD_TESTDIR}")
+message(STATUS "HOPPET: HOPPET_USE_CUSTOM_MATHFUNCTIONS=${HOPPET_USE_CUSTOM_MATHFUNCTIONS}")
+message(STATUS "HOPPET: HOPPET_BUILD_LHAGRID=${HOPPET_BUILD_LHAGRID}")
 message(STATUS "HOPPET: HOPPET_ENABLE_FPES=${HOPPET_ENABLE_FPES}")
 message(STATUS "HOPPET: HOPPET_ENABLE_DEBUG: ${HOPPET_ENABLE_DEBUG}")
 message(STATUS "HOPPET: HOPPET_ENABLE_N3LO_FORTRAN_MTM: ${HOPPET_ENABLE_N3LO_FORTRAN_MTM}")
@@ -262,6 +266,7 @@ endif()
 # Sources ==============================================================
 file(GLOB SOURCESf90 src/*.f90 src/*.F90 src/splitting-functions/*.f90 src/mass-thresholds-nnlo/xa2hgp.f90)
 file(GLOB SOURCESf src/*.f src/splitting-functions/*.f src/param-coefs/*.f)
+file(GLOB SOURCESCXX CONFIGURE_DEPENDS src/*.cc src/*.cpp)
 
 if (HOPPET_ENABLE_N3LO_FORTRAN_MTM)
   file(GLOB N3LOMTMF90 src/mass-thresholds/*.f90)
@@ -368,6 +373,11 @@ if(HOPPET_ENABLE_N3LO_FORTRAN_MTM)
 else()
     set(HOPPET_ENABLE_N3LO_FORTRAN_MTM_DEFINE "! HOPPET_ENABLE_N3LO_FORTRAN_MTM disabled")
 endif()
+if(HOPPET_USE_CUSTOM_MATHFUNCTIONS)
+    set(HOPPET_USE_CUSTOM_MATHFUNCTIONS_DEFINE "#define HOPPET_USE_CUSTOM_MATHFUNCTIONS")
+else()
+    set(HOPPET_USE_CUSTOM_MATHFUNCTIONS_DEFINE "! HOPPET_USE_CUSTOM_MATHFUNCTIONS disabled")
+endif()
 configure_file(
     ${CMAKE_CURRENT_SOURCE_DIR}/src/inc/hoppet_config.inc.in
     ${CMAKE_CURRENT_BINARY_DIR}/src/inc/hoppet_config.inc
@@ -406,6 +416,10 @@ add_library(hoppet::hoppet_static ALIAS hoppet_static)
 if (HOPPET_ENABLE_TESTING)
   ENABLE_TESTING()
   add_subdirectory(unit-tests)
+endif()
+
+if (HOPPET_BUILD_LHAGRID)
+  add_subdirectory(lhagrid)
 endif()
 
 # Examples =============================================================
@@ -496,15 +510,20 @@ if (HOPPET_BUILD_EXAMPLES)
      )
   endforeach()
   if (LHAPDF_FOUND)
-    set(cppprograms_lhapdf lhapdf_to_hoppet)
+    set(cppprograms_lhapdf lhapdf_to_hoppet lhapdf_pdf_performance)
+    # Fortran sources providing direct (LHAPDF-independent) reading of LHAPDF
+    # grid files; only needed by the with-lhapdf C++ examples.
+    set(lhapdf_grid_reader_sources
+      examples/cpp/with-lhapdf/pdf_c_interface.f90)
     foreach ( p ${cppprograms_lhapdf})
-      add_executable( ${p}_cpp examples/cpp/with-lhapdf/${p}.cc)
+      add_executable( ${p}_cpp examples/cpp/with-lhapdf/${p}.cc ${lhapdf_grid_reader_sources})
       target_include_directories(${p}_cpp PUBLIC ${PROJECT_SOURCE_DIR}/src)
       target_link_libraries(${p}_cpp PUBLIC hoppet::hoppet_static PUBLIC LHAPDF::LHAPDF)
       set_target_properties(${p}_cpp PROPERTIES  OUTPUT_NAME ${p}
                             RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/examples/cpp/
-                            Fortran_MODULE_DIRECTORY ${PROJECT_BINARY_DIR}/examples/cpp/
+                            Fortran_MODULE_DIRECTORY ${PROJECT_BINARY_DIR}/examples/cpp/modules/${p}_modules
                             POSITION_INDEPENDENT_CODE TRUE
+                            LINKER_LANGUAGE CXX
       )
     endforeach()
   endif()  
@@ -657,7 +676,12 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/share/hoppet/cmake/hoppetConfig.cmake
 #  file(CREATE_LINK \"libhoppet.a\" \"\${libdir}/libhoppet_v1.a\" SYMBOLIC)
 #")
 install(TARGETS ${HOPPET_DYNLIB_NAME} hoppet_static  EXPORT hoppetTargets DESTINATION ${CMAKE_INSTALL_LIBDIR})
-install(DIRECTORY ${PROJECT_BINARY_DIR}/${CMAKE_INSTALL_INCLUDEDIR}/hoppet DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/ )
+if (NOT HOPPET_BUILD_LHAGRID)
+  # .mod files left from an earlier configuration of the same build directory
+  set(HOPPET_INSTALL_EXCLUDE PATTERN "hoppet_lhagrid*.mod" EXCLUDE)
+endif()
+install(DIRECTORY ${PROJECT_BINARY_DIR}/${CMAKE_INSTALL_INCLUDEDIR}/hoppet DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/
+  ${HOPPET_INSTALL_EXCLUDE})
 install(FILES ${PROJECT_SOURCE_DIR}/src/hoppet.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/ )
 install(FILES ${PROJECT_BINARY_DIR}/bin/hoppet-config 
                                 DESTINATION ${CMAKE_INSTALL_BINDIR} 
