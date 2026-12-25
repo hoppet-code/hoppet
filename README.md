@@ -97,6 +97,8 @@ Key `<extra flags>` include:
   * `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, to see the exact compilation commands as a json file
 - flags pointing to the dependencies, `-DLHAPDF_DIR=/where/the/LHAPDF/is`,
 - `-DHOPPET_BUILD_EXACT_COEF=ON`:    Compile-in exact coefficient functions.
+- `-DHOPPET_USE_CUSTOM_MATHFUNCTIONS=ON`: Use [faster implementations](docs/custom-mathfunctions.md) of `log(log())` and `exp(exp())` in PDF tables (default is `OFF`).
+- `-DHOPPET_BUILD_LHAGRID=OFF`:      Leave out the [hoppet_lhagrid](lhagrid/README.md) library, which reads LHAPDF grids without LHAPDF (default is `ON`).
 
 # Example programs
 

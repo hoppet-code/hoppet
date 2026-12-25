@@ -25,8 +25,14 @@ contains
     real(dp), intent(out) :: weights(0:)
     !-----------------------------------------
     integer,  parameter :: nmax = 9
-    !                                           order=n
-    real(dp), save      :: normalisation(0:nmax,0:nmax) = zero
+    real(dp), parameter :: factorial(0:nmax) = [1.0_dp, 1.0_dp, 2.0_dp, 6.0_dp, 24.0_dp,&
+         & 120.0_dp, 720.0_dp, 5040.0_dp, 40320.0_dp, 362880.0_dp]
+    integer             :: ii, nn
+    !-- (i,n) is (-1)^(n-i) / (i! (n-i)!) for order n; entries with i>n are not
+    !   used. A constant, because filling it on first use is not thread-safe
+    real(dp), parameter :: normalisation(0:nmax,0:nmax) = reshape([((&
+         & (1 - 2*modulo(nn-ii,2)) / (factorial(ii)*factorial(max(nn-ii,0))),&
+         & ii = 0, nmax), nn = 0, nmax)], [nmax+1, nmax+1])
     real(dp)            :: dists(0:nmax)
     real(dp)            :: prod
     integer             :: n, i
@@ -35,20 +41,6 @@ contains
     if (n > nmax) call wae_error('uniform_interpolation_weights',&
          &'ubound of weights is too large:',intval=n)
 
-    !-- intialise once for each n
-    if (normalisation(0,n) == zero) then
-       !-- calculate factorial
-       normalisation(0,n) = one
-       do i = 1, n
-         normalisation(0,n) = normalisation(0,n) * (-i)
-       end do
-       !-- calculate inverse weight "normalisations"
-       do i = 1, n
-         normalisation(i,n) = (normalisation(i-1,n) * i)/(i-1-n)
-       end do
-       normalisation(:n,n) = one / normalisation(:n,n)
-    end if
-    
     prod = one
     do i = 0, n
       dists(i) = x - i

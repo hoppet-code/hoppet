@@ -83,7 +83,9 @@ subroutine EvalPdfTable_get_weights_orderNNNN(tab,y,Q,y_wgts, lnlnQ_wgts, iylo, 
     endif
     return
   else if (lnlnQ > tab%lnlnQ_max) then
-    call wae_error("EvalPdfTable_yQ_orderNNNN","Q was too large",dbleval=Q)
+    if (lnlnQ > tab%lnlnQ_max + lnlnQ_rounding) &
+         call wae_error("EvalPdfTable_yQ_orderNNNN","Q was too large",dbleval=Q)
+    lnlnQ = tab%lnlnQ_max
   endif
 
   if (.not. tab%nf_info_associated) then
