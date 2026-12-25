@@ -47,6 +47,8 @@ program test_lhagrid
 
   call test_valid_set()
   call test_set()
+  call test_cache()
+  call test_shared_grid()
   call test_info()
   call test_environment()
   call test_numbers()
@@ -295,6 +297,142 @@ contains
     call set%load('NoSuchSet')
     call check(set%status == lhagrid_err_notfound, 'missing set')
   end subroutine test_set
+
+  !! grids in memory of the caller, as for several processes
+  subroutine test_shared_grid()
+    type(lhagrid_set), target :: set, one, other
+    type(lhagrid_cache) :: cache
+    real(dp), allocatable, target :: memory(:), small(:)
+    real(dp) :: a(2), b(2), x, q2
+    integer  :: i, k, nbad
+    call set%load('Pair')
+    call one%load_info('Pair')                             ! this one reads the grids
+    call other%load_info('Pair')                           ! this one only uses them
+    call check(one%status == 0 .and. one%size == 2, 'set without grids: '//one%message)
+    if (set%status /= 0 .or. one%status /= 0 .or. other%status /= 0) return
+    call check(one%grid_size() == 2*size(ids)*4*(size(xs)-1)*size(qs) .and. set%grid_size() == one%grid_size(), 'size of the grids')
+    call check(ieee_is_nan(one%eval_member_pid(0, 21, 0.1_dp, 100.0_dp)), 'NaN before the grids are there')
+    call check(other%members(1)%alphas(4.0_dp) == set%members(1)%alphas(4.0_dp), 'alpha_s without grids')
+    call check(other%members(1)%lhapdf_id == 90000, 'metadata without grids')
+    nbad = 0
+    do k = -30, 30
+      do i = 0, 1
+        if (other%members(i)%has_flavour(k) .neqv. set%members(i)%has_flavour(k)) nbad = nbad + 1
+      end do
+    end do
+    call check(nbad == 0 .and. other%members(1)%has_flavour(21), 'flavours of the members without grids')
+    allocate(memory(one%grid_size()), small(3))
+    call one%fill(memory)
+    call check(one%status == 0, 'read the grids into given memory: '//one%message)
+    call one%use_grid(memory)
+    call other%use_grid(memory)
+    call cache%init(other, 16)
+    nbad = 0
+    do i = 0, 2000
+      x  = 10.0_dp**(-6*mod(7*i, 100)/100.0_dp)
+      q2 = 0.1_dp*10.0_dp**(9*mod(13*i, 101)/101.0_dp)
+      k  = ids(1 + mod(i, size(ids)))
+      call set%eval_pid(k, x, q2, a)
+      call one%eval_pid(k, x, q2, b)
+      if (any(a /= b)) nbad = nbad + 1
+      call other%eval_pid(k, x, q2, b)
+      if (any(a /= b)) nbad = nbad + 1
+      if (other%eval_member_pid(1, k, x, q2) /= a(2) .or. cache%eval_pid(1, k, x, q2) /= a(2)) nbad = nbad + 1
+    end do
+    call check(nbad == 0, 'shared and own grids agree')
+    call other%load('Pair')                                ! back to its own grids
+    memory = 0
+    call other%eval_pid(k, x, q2, b)
+    call check(all(a == b), 'loaded again after sharing')
+    call one%load_info('Pair')
+    call one%fill(small)
+    call check(one%status /= 0, 'memory too small')
+    call one%load_info('Differ')
+    call check(one%status == 0, 'members are compared only when the grids are read: '//one%message)
+    if (one%status == 0) then
+      deallocate(memory)
+      allocate(memory(one%grid_size()))
+      call one%fill(memory)
+      call check(one%status == lhagrid_err_unsupported .and. one%size == 0, 'different grids found by fill')
+    end if
+    call one%load_info('NoSuchSet')
+    call check(one%status == lhagrid_err_notfound .and. one%grid_size() == 0, 'missing set without grids')
+  end subroutine test_shared_grid
+
+  !! the cache must give exactly the numbers of the set, whatever the order
+  subroutine test_cache()
+    type(lhagrid_set), target :: set, set2
+    type(lhagrid_cache) :: cache
+    integer, parameter  :: sizes(4) = [1, 5, 64, 1024]
+    integer :: i, k, m, nbad
+    call set%load('Pair')
+    call check(set%status == 0, 'load a set for the cache: '//set%message)
+    if (set%status /= 0) return
+    do k = 1, size(sizes)
+      call cache%init(set, sizes(k))
+      nbad = 0
+      do i = 0, 40                                         ! blocks of 50 points, one member after the other
+        do m = 0, 1
+          call request(set, cache, m, 50*i, 50*i + 49, 1, nbad)
+        end do
+      end do
+      call check(nbad == 0, 'cache: members in the same order')
+      nbad = 0
+      call request(set, cache, 0, 0, 299, 1, nbad)
+      call request(set, cache, 1, 299, 0, -1, nbad)        ! backwards
+      call request(set, cache, 1, 0, 299, 7, nbad)         ! some points only
+      do i = 1, 3
+        call request(set, cache, 0, 5, 5, 1, nbad)         ! the same point again
+      end do
+      call request(set, cache, 0, 0, 2999, 1, nbad)        ! member 1 falls far behind
+      call request(set, cache, 1, 2900, 3100, 1, nbad)
+      call check(nbad == 0, 'cache: other orders')
+    end do
+    call check(ieee_is_nan(cache%eval_pid(2, 1, 0.1_dp, 100.0_dp)) .and. ieee_is_nan(cache%eval_pid(-1, 1, 0.1_dp, 100.0_dp)) &
+         .and. ieee_is_nan(cache%alphas(2, 100.0_dp)), 'cache: NaN for a missing member')
+
+    ! one cache for each thread, one set for all
+    nbad = 0
+    !$omp parallel do private(m, cache) reduction(+:nbad) num_threads(4)
+    do i = 1, 8
+      call cache%init(set, 256)
+      do m = 0, 1
+        call request(set, cache, m, 100*i, 100*i + 199, 1, nbad)
+      end do
+    end do
+    call check(nbad == 0, 'cache: one for each thread')
+
+    ! alpha_s must not be shared if it differs between the members
+    call write_set('PairAs', set_info, dat, 0)
+    call write_set('PairAs', set_info, 'AlphaS_Vals: [0.5, 0.4, 0.35, 0.34, 0.2, 0.11]'//nl//dat, 1)
+    call set2%load('PairAs')
+    call check(set2%status == 0, 'load a set with different alpha_s: '//set2%message)
+    if (set2%status /= 0) return
+    call cache%init(set2)                                  ! also: an old cache for another set
+    nbad = 0
+    do m = 0, 1
+      call request(set2, cache, m, 0, 99, 1, nbad)
+    end do
+    call check(nbad == 0, 'cache: different alpha_s')
+    call check(cache%alphas(0, 1e4_dp) /= cache%alphas(1, 1e4_dp), 'cache: alpha_s of each member')
+  end subroutine test_cache
+
+  !! ask a cache for the points i1, i1+step ... i2 and count wrong results
+  subroutine request(set, cache, member, i1, i2, step, nbad)
+    type(lhagrid_set),   intent(in)    :: set
+    type(lhagrid_cache), intent(inout) :: cache
+    integer,             intent(in)    :: member, i1, i2, step
+    integer,             intent(inout) :: nbad
+    real(dp) :: x, q2
+    integer  :: i, id
+    do i = i1, i2, step
+      x  = 10.0_dp**(-5*mod(7*i, 100)/100.0_dp)
+      q2 = 0.5_dp + 3*mod(i, 1000)
+      id = ids(1 + mod(i, size(ids)))
+      if (cache%eval_pid(member, id, x, q2) /= set%eval_member_pid(member, id, x, q2)) nbad = nbad + 1
+      if (cache%alphas(member, q2) /= set%members(member)%alphas(q2)) nbad = nbad + 1
+    end do
+  end subroutine request
 
   !! the information as components, for a set and for its members
   subroutine test_info()

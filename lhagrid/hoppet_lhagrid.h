@@ -9,9 +9,12 @@
 /// then in /usr/share/LHAPDF and /usr/local/share/LHAPDF.
 ///
 /// Each member is an independent object. Any number of them can be open, and
-/// evaluating them from several threads at once is safe.
+/// evaluating them from several threads at once is safe. Only a cache (see
+/// _cache_open) must not be used by two threads at once.
 #ifndef HOPPET_LHAGRID_H
 #define HOPPET_LHAGRID_H
+
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -71,6 +74,31 @@ void *hoppet_lhagrid_set_member(void *set, int member);
 /// x*f(x,Q^2) for one PDG id: of all members, with size() results, or of one
 void hoppet_lhagrid_set_eval_pid(void *set, int id, double x, double q2, double *res);
 double hoppet_lhagrid_set_eval_member_pid(void *set, int member, int id, double x, double q2);
+
+/// A set whose grids several processes share. All of them open it with
+/// _set_open_info, which leaves the grids out, and map the same memory for
+/// _grid_size doubles. One calls _set_fill, which reads the grids into it and
+/// returns the status. After that, and if it is 0, all call _set_use_grid. They
+/// can then evaluate; read-only access is enough. Until then PDFs are NaN. The
+/// memory must stay in place until the set is closed, which does not free it.
+void *hoppet_lhagrid_set_open_info(const char *set_name);
+int64_t hoppet_lhagrid_set_grid_size(void *set);
+int hoppet_lhagrid_set_fill(void *set, double *memory);
+void hoppet_lhagrid_set_use_grid(void *set, const double *memory);
+
+/// The latest results of a set, for programs that ask for one member after the
+/// other at the same points: the first request for a point evaluates all
+/// members, the others are looked up. It is fast if the members go through the
+/// points in the same order; the results do not depend on the order.
+/// Keeps at least the latest npoints points, which should cover those between
+/// two members, for example 1024. The set must be usable, and be closed after
+/// the cache. Threads can share the set, but each needs a cache of its own.
+void *hoppet_lhagrid_cache_open(void *set, int npoints);
+void hoppet_lhagrid_cache_close(void *cache);
+/// Same result as _set_eval_member_pid
+double hoppet_lhagrid_cache_eval_pid(void *cache, int member, int id, double x, double q2);
+/// alpha_s(Q^2) of a member; looked up if all members have the same table of it
+double hoppet_lhagrid_cache_alphas(void *cache, int member, double q2);
 
 #ifdef __cplusplus
 }

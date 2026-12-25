@@ -4,7 +4,8 @@
 !! This module is self-contained: it uses neither LHAPDF nor the rest of
 !! hoppet. Each member lives in its own lhagrid_pdf object, there is no
 !! global state, and evaluation is thread-safe (the routines are declared
-!! recursive so that no compiler gives them static local variables).
+!! recursive so that no compiler gives them static local variables). The
+!! exception is lhagrid_cache, of which each thread needs its own.
 !!
 !! The numerics follow LHAPDF's defaults, so that the two agree to
 !! rounding accuracy:
@@ -18,12 +19,14 @@
 !! looked up first in the member's header, then in the set's .info file,
 !! then in lhapdf.conf.
 !!
-!! Three types are provided. Their procedures can be called either way:
+!! Four types are provided. Their procedures can be called either way:
 !! "call pdf%eval(x,q2,res)" or "call lhagrid_eval(pdf,x,q2,res)".
 !!   lhagrid_info   what is known about a set or member, without its grid
 !!   lhagrid_pdf    extends lhagrid_info by the grid of one member
 !!   lhagrid_set    all members of a set on one common grid. Position and
 !!                  weights of a point are worked out once for all members.
+!!   lhagrid_cache  the latest results of a lhagrid_set, for programs that
+!!                  ask for one member after the other at the same points
 !======================================================================
 module hoppet_lhagrid
   use, intrinsic :: iso_c_binding,   only: dp => c_double
@@ -117,11 +120,54 @@ module hoppet_lhagrid
     !! knots and flavours as for one member, but with coefficients for all: the
     !! first index of c is member+1 + size*(flavour-1)
     type(lhagrid_pdf), private :: grid
+    !! the coefficients if they are in memory of the caller, see fill
+    real(dp), pointer, contiguous, private :: c(:,:,:,:) => null()
   contains
     procedure :: load            => lhagrid_set_load
+    procedure :: load_info       => lhagrid_set_load_info
+    procedure :: grid_size       => lhagrid_set_grid_size
+    procedure :: fill            => lhagrid_set_fill
+    procedure :: use_grid        => lhagrid_set_use_grid
     procedure :: eval_pid        => lhagrid_set_eval_pid
     procedure :: eval_member_pid => lhagrid_set_eval_member_pid
   end type lhagrid_set
+
+  type lhagrid_point
+    real(dp) :: x = 0, q2 = 0
+    integer  :: id = 0
+  end type lhagrid_point
+
+  !! The latest points at which a set was evaluated, with the results of all
+  !! members. The first request for a point evaluates all members, the others
+  !! are then only looked up.
+  !!
+  !! This is meant for members that go through the points in the same order,
+  !! each with many points before the next member follows. The cache is
+  !! therefore a list, and each member continues where it found its previous
+  !! point. The order matters for the speed only: a point that is not found is
+  !! evaluated again.
+  !!
+  !! Evaluation changes the cache, so each thread needs its own. They can share
+  !! the set, which must outlive them; after loading it again, call init again.
+  type, public :: lhagrid_cache
+    type(lhagrid_set), pointer, private :: set => null()
+    integer, private :: size = 0                    ! number of members
+    integer, private :: npoints = 0                 ! length of the lists, a power of 2
+    !! number of points evaluated so far; point n, counted from 0, is kept at
+    !! position modulo(n, npoints)
+    integer(int64), private :: end = 0, as_end = 0
+    !! (0:size-1): the point at which each member continues
+    integer(int64), allocatable, private :: next(:), as_next(:)
+    type(lhagrid_point), allocatable, private :: points(:)
+    real(dp), allocatable, private :: vals(:,:)     ! (member, position)
+    !! the same for alpha_s, if all members have the same table of it
+    logical,  private :: one_alphas = .false.
+    real(dp), allocatable, private :: as_q2(:), as_val(:)
+  contains
+    procedure :: init     => lhagrid_cache_init
+    procedure :: eval_pid => lhagrid_cache_eval_pid
+    procedure :: alphas   => lhagrid_cache_alphas
+  end type lhagrid_cache
 
   integer, parameter, public :: lhagrid_err_notfound    = 1  !< set or member not found
   integer, parameter, public :: lhagrid_err_format      = 2  !< malformed file
@@ -129,7 +175,9 @@ module hoppet_lhagrid
 
   public :: lhagrid_load_info, lhagrid_data_path
   public :: lhagrid_load, lhagrid_eval, lhagrid_eval_pid, lhagrid_alphas
+  public :: lhagrid_set_load_info, lhagrid_set_grid_size, lhagrid_set_fill, lhagrid_set_use_grid
   public :: lhagrid_set_load, lhagrid_set_eval_pid, lhagrid_set_eval_member_pid
+  public :: lhagrid_cache_init, lhagrid_cache_eval_pid, lhagrid_cache_alphas
   public :: lhagrid_has_flavour, lhagrid_has_alphas, lhagrid_quark_mass
   public :: lhagrid_get_string, lhagrid_get_real, lhagrid_get_int, lhagrid_get_reals
 
@@ -147,15 +195,23 @@ contains
     class(lhagrid_pdf), intent(inout) :: self
     character(len=*),   intent(in)  :: set_name
     integer, optional,  intent(in)  :: member
-    character(len=:), allocatable   :: text
+    if (present(member)) then
+      call load_member(self, set_name, member, with_grid=.true.)
+    else
+      call load_member(self, set_name, 0, with_grid=.true.)
+    end if
+  end subroutine lhagrid_load
+
+  subroutine load_member(self, set_name, member, with_grid)
+    class(lhagrid_pdf), intent(inout) :: self
+    character(len=*),   intent(in)    :: set_name
+    integer,            intent(in)    :: member
+    logical,            intent(in)    :: with_grid
+    character(len=:), allocatable     :: text
     integer :: pos
     call reset_info(self)
     call reset_grid(self)
-    if (present(member)) then
-      self%member = member
-    else
-      self%member = 0
-    end if
+    self%member = member
     call open_set(self, set_name)
     if (self%status > 0) return
     call open_member(self, text, pos)
@@ -163,39 +219,145 @@ contains
     call check_supported(self)
     if (self%status > 0) return
     call fill_info(self)
-    call read_grids(self, text, pos)
+    if (with_grid) call read_grids(self, text, pos)
     if (self%status > 0) return
     call setup_alphas(self)
     if (self%status > 0) return
     self%force_positive = lhagrid_get_int(self, 'ForcePositive', 0)
     self%status = 0
-  end subroutine lhagrid_load
+  end subroutine load_member
 
   !! Load all members of a set. Fails with lhagrid_err_unsupported if their
   !! grids differ in knots or flavours.
   subroutine lhagrid_set_load(self, set_name)
     class(lhagrid_set), intent(inout) :: self
     character(len=*),   intent(in)    :: set_name
-    integer, parameter :: nblock = 16
+    real(dp), allocatable :: c(:,:,:,:)
+    call start_set(self, set_name)
+    if (self%status /= 0) return
+    call read_members(self, set_name, c)
+    if (self%status == 0) call move_alloc(c, self%grid%c)
+  end subroutine lhagrid_set_load
+
+  !! The same without the grids, which take most of the time and memory. The
+  !! PDFs are NaN until use_grid is called; alpha_s and metadata are complete.
+  !! This is for several processes that share the grids:
+  !!   all:  call set%load_info(name)
+  !!   all:  get the same memory for set%grid_size() numbers
+  !!   one:  call set%fill(memory), check set%status and tell the others
+  !!   all:  call set%use_grid(memory)
+  subroutine lhagrid_set_load_info(self, set_name)
+    class(lhagrid_set), intent(inout) :: self
+    character(len=*),   intent(in)    :: set_name
+    type(lhagrid_pdf) :: first
+    integer :: m
+    call start_set(self, set_name)
+    if (self%status /= 0) return
+    call lhagrid_load(first, set_name, 0)
+    self%status  = first%status
+    self%message = first%message
+    if (self%status == 0) call copy_knots(self%grid, first)
+    do m = 0, self%size-1
+      if (self%status /= 0) exit
+      call load_member(self%members(m), set_name, m, with_grid=.false.)
+      ! fill checks that this is true for all of them
+      call copy_knots(self%members(m), first)
+      self%status  = self%members(m)%status
+      self%message = self%members(m)%message
+    end do
+    if (self%status /= 0) call clear_set(self)
+  end subroutine lhagrid_set_load_info
+
+  !! Number of real(dp) that fill needs
+  pure integer(int64) function lhagrid_set_grid_size(self) result(n)
+    class(lhagrid_set), intent(in) :: self
+    n = int(self%size, int64) * self%grid%nfl * 4 * max(self%grid%nx-1, 0) * self%grid%nq
+  end function lhagrid_set_grid_size
+
+  !! Read the grids into c, which must have grid_size() elements. The set must
+  !! have been loaded. Changes self%status if that fails.
+  subroutine lhagrid_set_fill(self, c)
+    class(lhagrid_set), intent(inout) :: self
+    real(dp), target, contiguous, intent(inout) :: c(:)
+    character(len=:), allocatable :: set_name
+    real(dp), allocatable :: none(:,:,:,:)
+    if (self%status /= 0) return
+    if (size(c, kind=int64) < lhagrid_set_grid_size(self)) then
+      self%status  = lhagrid_err_format
+      self%message = 'the memory for the grids is too small'
+      return
+    end if
+    set_name = self%members(0)%set_name
+    call read_members(self, set_name, none, c)
+  end subroutine lhagrid_set_fill
+
+  !! Evaluate the grids in c, which fill has written, maybe in another process.
+  !! c must stay in place as long as the set is used.
+  subroutine lhagrid_set_use_grid(self, c)
+    class(lhagrid_set), intent(inout) :: self
+    real(dp), target, contiguous, intent(in) :: c(:)
+    if (self%status /= 0) return
+    if (allocated(self%grid%c)) deallocate(self%grid%c)
+    self%c(1:self%size*self%grid%nfl, 1:4, 1:self%grid%nx-1, 1:self%grid%nq) => c
+  end subroutine lhagrid_set_use_grid
+
+  !! Forget the old contents and find out the number of members
+  subroutine start_set(self, set_name)
+    class(lhagrid_set), intent(inout) :: self
+    character(len=*),   intent(in)    :: set_name
     type(lhagrid_info) :: info
-    integer :: n, m, m0, m1, f, p, ix, iq
-    logical :: ok
-    if (allocated(self%members)) deallocate(self%members)
-    call reset_info(self%grid)
-    call reset_grid(self%grid)
-    self%size = 0
+    call clear_set(self)
     call lhagrid_load_info(info, set_name)
     self%status  = info%status
     self%message = info%message
     if (self%status /= 0) return
-    n = info%num_members
-    if (n < 1) then
+    if (info%num_members < 1) then
       self%status  = lhagrid_err_format
       self%message = trim(set_name)//': no NumMembers'
       return
     end if
+    self%size = info%num_members
+    allocate(self%members(0:self%size-1))
+  end subroutine start_set
 
-    allocate(self%members(0:n-1))
+  subroutine clear_set(self)
+    class(lhagrid_set), intent(inout) :: self
+    if (allocated(self%members)) deallocate(self%members)
+    call reset_info(self%grid)
+    call reset_grid(self%grid)
+    self%c => null()
+    self%size = 0
+  end subroutine clear_set
+
+  !! Everything about a grid but the coefficients
+  subroutine copy_knots(to, from)
+    class(lhagrid_pdf), intent(inout) :: to
+    class(lhagrid_pdf), intent(in)    :: from
+    to%x     = from%x
+    to%logx  = from%logx
+    to%q     = from%q
+    to%q2    = from%q2
+    to%logq2 = from%logq2
+    to%pid   = from%pid
+    to%nx    = from%nx
+    to%nq    = from%nq
+    to%nfl   = from%nfl
+    to%slot  = from%slot
+    to%force_positive = from%force_positive
+  end subroutine copy_knots
+
+  !! Read all members. Their coefficients go to memory if it is given, and to c
+  !! otherwise, which is then allocated here.
+  subroutine read_members(self, set_name, c, memory)
+    class(lhagrid_set), intent(inout) :: self
+    character(len=*),   intent(in)    :: set_name
+    real(dp), allocatable, target, intent(out) :: c(:,:,:,:)
+    real(dp), target, contiguous, optional, intent(inout) :: memory(:)
+    integer, parameter :: nblock = 16
+    real(dp), pointer, contiguous :: p(:,:,:,:)
+    integer :: n, m, m0, m1, f, k, ix, iq
+    logical :: ok
+    n = self%size
     do m0 = 0, n-1, nblock             ! in blocks, to limit the memory needed
       m1 = min(m0 + nblock, n) - 1
       do m = m0, m1
@@ -205,18 +367,13 @@ contains
           self%message = pdf%message
           if (self%status /= 0) exit
           if (m == 0) then
-            g%x     = pdf%x
-            g%logx  = pdf%logx
-            g%q     = pdf%q
-            g%q2    = pdf%q2
-            g%logq2 = pdf%logq2
-            g%pid   = pdf%pid
-            g%nx    = pdf%nx
-            g%nq    = pdf%nq
-            g%nfl   = pdf%nfl
-            g%slot  = pdf%slot
-            g%force_positive = pdf%force_positive
-            allocate(g%c(n*g%nfl, 4, g%nx-1, g%nq))
+            call copy_knots(g, pdf)
+            if (present(memory)) then
+              p(1:n*g%nfl, 1:4, 1:g%nx-1, 1:g%nq) => memory
+            else
+              allocate(c(n*g%nfl, 4, g%nx-1, g%nq))
+              p => c
+            end if
           end if
           ok = pdf%nx == g%nx .and. pdf%nq == g%nq .and. pdf%nfl == g%nfl .and. &
                pdf%force_positive == g%force_positive
@@ -231,10 +388,10 @@ contains
       if (self%status /= 0) exit
       do iq = 1, self%grid%nq
         do ix = 1, self%grid%nx - 1
-          do p = 1, 4
+          do k = 1, 4
             do f = 1, self%grid%nfl
               do m = m0, m1
-                self%grid%c(m+1 + n*(f-1), p, ix, iq) = self%members(m)%c(f, p, ix, iq)
+                p(m+1 + n*(f-1), k, ix, iq) = self%members(m)%c(f, k, ix, iq)
               end do
             end do
           end do
@@ -244,13 +401,8 @@ contains
         deallocate(self%members(m)%c)
       end do
     end do
-    if (self%status /= 0) then
-      deallocate(self%members)
-      call reset_grid(self%grid)
-      return
-    end if
-    self%size = n
-  end subroutine lhagrid_set_load
+    if (self%status /= 0) call clear_set(self)
+  end subroutine read_members
 
   !! Information only: about the set, or about a member if one is given
   subroutine lhagrid_load_info(self, set_name, member)
@@ -705,7 +857,11 @@ contains
     real(dp),          intent(out) :: res(-6:6)
     real(dp) :: f(pdf%nfl)
     integer  :: i
-    call eval_slots(pdf, x, q2, 1, pdf%nfl, f)
+    if (allocated(pdf%c)) then
+      call eval_slots(pdf, pdf%c, x, q2, 1, pdf%nfl, f)
+    else                               ! a member of a lhagrid_set
+      f = ieee_value(1.0_dp, ieee_quiet_nan)
+    end if
     do i = -6, 6
       if (pdf%slot(i) > 0) then
         res(i) = f(pdf%slot(i))
@@ -726,7 +882,11 @@ contains
     if (k == 0) then
       res = 0
     else
-      call eval_slots(pdf, x, q2, k, k, f)
+      if (allocated(pdf%c)) then
+        call eval_slots(pdf, pdf%c, x, q2, k, k, f)
+      else                             ! a member of a lhagrid_set
+        f = ieee_value(1.0_dp, ieee_quiet_nan)
+      end if
       res = f(1)
     end if
   end function lhagrid_eval_pid
@@ -742,7 +902,13 @@ contains
     if (k == 0) then
       res = 0
     else
-      call eval_slots(set%grid, x, q2, (k-1)*set%size + 1, k*set%size, res)
+      if (associated(set%c)) then
+        call eval_slots(set%grid, set%c, x, q2, (k-1)*set%size + 1, k*set%size, res)
+      else if (allocated(set%grid%c)) then
+        call eval_slots(set%grid, set%grid%c, x, q2, (k-1)*set%size + 1, k*set%size, res)
+      else
+        res = ieee_value(1.0_dp, ieee_quiet_nan)
+      end if
     end if
   end subroutine lhagrid_set_eval_pid
 
@@ -762,10 +928,111 @@ contains
       res = 0
     else
       k = (k-1)*set%size + member + 1
-      call eval_slots(set%grid, x, q2, k, k, f)
+      if (associated(set%c)) then
+        call eval_slots(set%grid, set%c, x, q2, k, k, f)
+      else if (allocated(set%grid%c)) then
+        call eval_slots(set%grid, set%grid%c, x, q2, k, k, f)
+      else
+        f = ieee_value(1.0_dp, ieee_quiet_nan)
+      end if
       res = f(1)
     end if
   end function lhagrid_set_eval_member_pid
+
+  !! An empty cache for a loaded set, which keeps at least the latest npoints
+  !! points (default 1024). That should cover the points between two members.
+  subroutine lhagrid_cache_init(self, set, npoints)
+    class(lhagrid_cache),      intent(inout) :: self
+    type(lhagrid_set), target, intent(in)    :: set
+    integer, optional,         intent(in)    :: npoints
+    integer :: n, m
+    n = 1024
+    if (present(npoints)) n = min(max(npoints, 1), 2**30)
+    self%npoints = 1
+    do while (self%npoints < n)
+      self%npoints = 2*self%npoints
+    end do
+    self%set    => set
+    self%size   = set%size
+    self%end    = 0
+    self%as_end = 0
+    if (allocated(self%next)) deallocate(self%next, self%as_next, self%points, self%vals, self%as_q2, self%as_val)
+    allocate(self%next(0:self%size-1), self%as_next(0:self%size-1), source=0_int64)
+    allocate(self%points(0:self%npoints-1), self%vals(0:self%size-1, 0:self%npoints-1))
+    allocate(self%as_q2(0:self%npoints-1), self%as_val(0:self%npoints-1))
+
+    self%one_alphas = self%size > 0
+    do m = 0, self%size-1
+      associate (a => set%members(0), b => set%members(m))
+        self%one_alphas = lhagrid_has_alphas(b) .and. a%nas == b%nas
+        if (self%one_alphas) self%one_alphas = all(a%as_q2 == b%as_q2) .and. all(a%as_val == b%as_val)
+      end associate
+      if (.not. self%one_alphas) exit
+    end do
+  end subroutine lhagrid_cache_init
+
+  !! The same as lhagrid_set_eval_member_pid
+  recursive function lhagrid_cache_eval_pid(self, member, id, x, q2) result(res)
+    class(lhagrid_cache), intent(inout) :: self
+    integer,              intent(in)    :: member, id
+    real(dp),             intent(in)    :: x, q2
+    real(dp) :: res
+    integer(int64) :: n, mask
+    integer :: i
+    if (member < 0 .or. member >= self%size) then
+      res = ieee_value(1.0_dp, ieee_quiet_nan)
+      return
+    end if
+    mask = self%npoints - 1
+    do n = max(self%next(member), self%end - self%npoints), self%end - 1
+      i = int(iand(n, mask))
+      if (self%points(i)%x == x .and. self%points(i)%q2 == q2 .and. self%points(i)%id == id) then
+        self%next(member) = n + 1
+        res = self%vals(member, i)
+        return
+      end if
+    end do
+    ! a new point; a member that is behind the others stays where it is
+    if (self%next(member) == self%end) self%next(member) = self%end + 1
+    i = int(iand(self%end, mask))
+    self%end = self%end + 1
+    self%points(i) = lhagrid_point(x, q2, id)
+    call lhagrid_set_eval_pid(self%set, id, x, q2, self%vals(:,i))
+    res = self%vals(member, i)
+  end function lhagrid_cache_eval_pid
+
+  !! alpha_s(Q^2) of one member; NaN if the set does not have it
+  recursive function lhagrid_cache_alphas(self, member, q2) result(res)
+    class(lhagrid_cache), intent(inout) :: self
+    integer,              intent(in)    :: member
+    real(dp),             intent(in)    :: q2
+    real(dp) :: res
+    integer(int64) :: n, mask
+    integer :: i
+    if (member < 0 .or. member >= self%size) then
+      res = ieee_value(1.0_dp, ieee_quiet_nan)
+      return
+    end if
+    if (.not. self%one_alphas) then
+      res = lhagrid_alphas(self%set%members(member), q2)
+      return
+    end if
+    mask = self%npoints - 1
+    do n = max(self%as_next(member), self%as_end - self%npoints), self%as_end - 1
+      i = int(iand(n, mask))
+      if (self%as_q2(i) == q2) then
+        self%as_next(member) = n + 1
+        res = self%as_val(i)
+        return
+      end if
+    end do
+    if (self%as_next(member) == self%as_end) self%as_next(member) = self%as_end + 1
+    res = lhagrid_alphas(self%set%members(member), q2)
+    i = int(iand(self%as_end, mask))
+    self%as_end = self%as_end + 1
+    self%as_q2(i)  = q2
+    self%as_val(i) = res
+  end function lhagrid_cache_alphas
 
   pure recursive integer function find_slot(pdf, id) result(k)
     class(lhagrid_pdf), intent(in) :: pdf
@@ -788,22 +1055,22 @@ contains
     lhagrid_has_flavour = find_slot(pdf, id) > 0
   end function lhagrid_has_flavour
 
-  pure recursive subroutine eval_slots(pdf, x, q2, k1, k2, res)
+  pure recursive subroutine eval_slots(pdf, c, x, q2, k1, k2, res)
     class(lhagrid_pdf), intent(in)  :: pdf
+    real(dp), contiguous, intent(in) :: c(:,:,:,:)     ! coefficients, see lhagrid_pdf
     real(dp),          intent(in)  :: x, q2
     integer,           intent(in)  :: k1, k2
     real(dp),          intent(out) :: res(k1:k2)
     logical :: ok
-    ok = allocated(pdf%c)              ! not for the members of a lhagrid_set
-    if (ok) ok = x > 0 .and. x <= pdf%x(pdf%nx) .and. q2 > 0 .and. q2 <= huge(q2)
+    ok = x > 0 .and. x <= pdf%x(pdf%nx) .and. q2 > 0 .and. q2 <= huge(q2)
     if (.not. ok) then
       res = ieee_value(1.0_dp, ieee_quiet_nan)
       return
     end if
     if (x >= pdf%x(1) .and. q2 >= pdf%q2(1) .and. q2 <= pdf%q2(pdf%nq)) then
-      call interpolate(pdf, x, q2, k1, k2, res)
+      call interpolate(pdf, c, x, q2, k1, k2, res)
     else
-      call continuation(pdf, x, q2, k1, k2, res)
+      call continuation(pdf, c, x, q2, k1, k2, res)
     end if
     if (pdf%force_positive == 1) then
       res = max(res, 0.0_dp)
@@ -830,8 +1097,9 @@ contains
   end function locate
 
   !! Interpolation inside the grid
-  pure recursive subroutine interpolate(pdf, x, q2, k1, k2, res)
+  pure recursive subroutine interpolate(pdf, c, x, q2, k1, k2, res)
     class(lhagrid_pdf), intent(in)  :: pdf
+    real(dp), contiguous, intent(in) :: c(:,:,:,:)     ! coefficients, see lhagrid_pdf
     real(dp),          intent(in)  :: x, q2
     integer,           intent(in)  :: k1, k2
     real(dp),          intent(out) :: res(k1:k2)
@@ -888,7 +1156,7 @@ contains
     do j = merge(0, -1, at_lower), merge(1, 2, at_upper)
       do k = k1, k2
         res(k) = res(k) + w(j) * &
-             (((pdf%c(k,1,ix,iq+j)*t + pdf%c(k,2,ix,iq+j))*t + pdf%c(k,3,ix,iq+j))*t + pdf%c(k,4,ix,iq+j))
+             (((c(k,1,ix,iq+j)*t + c(k,2,ix,iq+j))*t + c(k,3,ix,iq+j))*t + c(k,4,ix,iq+j))
       end do
     end do
   end subroutine interpolate
@@ -904,8 +1172,9 @@ contains
 
   !! LHAPDF's "continuation": straight lines in ln x and ln Q^2 (for ln f
   !! where f is large enough), and an anomalous dimension below the lowest Q
-  pure recursive subroutine continuation(pdf, x, q2, k1, k2, res)
+  pure recursive subroutine continuation(pdf, c, x, q2, k1, k2, res)
     class(lhagrid_pdf), intent(in)  :: pdf
+    real(dp), contiguous, intent(in) :: c(:,:,:,:)     ! coefficients, see lhagrid_pdf
     real(dp),          intent(in)  :: x, q2
     integer,           intent(in)  :: k1, k2
     real(dp),          intent(out) :: res(k1:k2)
@@ -945,8 +1214,8 @@ contains
       real(dp), intent(out) :: f(k1:k2)
       real(dp) :: g0(k1:k2), g1(k1:k2)
       integer  :: kk
-      call interpolate(pdf, xx, q2max, k1, k2, g0)
-      call interpolate(pdf, xx, pdf%q2(n-1), k1, k2, g1)
+      call interpolate(pdf, c, xx, q2max, k1, k2, g0)
+      call interpolate(pdf, c, xx, pdf%q2(n-1), k1, k2, g1)
       do kk = k1, k2
         f(kk) = extrapolate_line(log(q2), pdf%logq2(n), pdf%logq2(n-1), g0(kk), g1(kk))
       end do
@@ -959,10 +1228,10 @@ contains
       real(dp) :: g0(k1:k2), g1(k1:k2)
       integer  :: kk
       if (x >= pdf%x(1)) then
-        call interpolate(pdf, x, qq, k1, k2, f)
+        call interpolate(pdf, c, x, qq, k1, k2, f)
       else
-        call interpolate(pdf, pdf%x(1), qq, k1, k2, g0)
-        call interpolate(pdf, pdf%x(2), qq, k1, k2, g1)
+        call interpolate(pdf, c, pdf%x(1), qq, k1, k2, g0)
+        call interpolate(pdf, c, pdf%x(2), qq, k1, k2, g1)
         do kk = k1, k2
           f(kk) = extrapolate_line(log(x), pdf%logx(1), pdf%logx(2), g0(kk), g1(kk))
         end do

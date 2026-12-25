@@ -29,7 +29,55 @@ f3 = set%eval_member_pid(3, 21, x, Q**2)           ! the gluon, member 3
 as = set%members(3)%alphas(Q**2)                   ! alpha_s and metadata of member 3
 ```
 
-All members must have the same knots and flavours; otherwise `status` is `lhagrid_err_unsupported`. Nothing is cached, so evaluation is safe from several threads. A program that asks for one member after the other at the same point should keep the results of `eval_pid` itself.
+All members must have the same knots and flavours; otherwise `status` is `lhagrid_err_unsupported`. Nothing is cached, so evaluation is safe from several threads.
+
+### One member after the other
+
+Some programs, such as event generators with PDF variations, ask for one member after the other at the same points. For them, `lhagrid_cache` keeps the results of the latest points. The first request for a point evaluates all members, and the others are looked up.
+
+```fortran
+type(lhagrid_set), target :: set
+type(lhagrid_cache) :: cache
+call set%load('PDF4LHC21_40')
+call cache%init(set, 1024)                         ! keep at least 1024 points (the default)
+f3 = cache%eval_pid(3, 21, x, Q**2)                ! the gluon, member 3
+as = cache%alphas(3, Q**2)                         ! alpha_s, member 3
+```
+
+- The results do not depend on the order of the requests, but the speed does. The cache is a list in which each member continues where it found its last point, so it is fast if the members go through the points in the same order.
+- Keep more points than there are between a request from one member and the same request from the last member. A point that has dropped out of the list is evaluated again for all members, which costs more than using no cache.
+- Evaluation changes the cache, so each thread needs its own. They can share one set. With one cache for several threads, results are silently wrong: 2 threads gave 139,000 wrong values in half a second.
+- The set must stay in place while the cache is used. After loading the set again, call `init` again.
+- alpha_s is kept only if all members have the same table of it. Otherwise it is interpolated for each member.
+
+### Threads
+
+- Load sets in one thread. Loading is not thread-safe.
+- Loaded sets and members are only read, so any number of threads can evaluate them.
+- Each thread needs its own cache. A cache takes 8 bytes for each member and point, about 0.8 MB for 101 members and 1024 points.
+
+With one cache per thread, Sherpa's PDF lookups ran 3.9 times faster on 4 cores and 5.8 times faster on 6 (41 members, Core Ultra 7 255H). A second thread needs about 1 MB more memory, because the grids are shared.
+
+### Several processes
+
+Processes on one machine, for example with MPI, can share the grids, which take most of the memory of a set. The library neither uses MPI nor creates shared memory: the caller provides the memory, and one process fills it.
+
+```fortran
+real(dp), pointer, contiguous :: c(:)              ! memory that all processes see
+call set%load_info('PDF4LHC21_40')                 ! all: metadata, knots and alpha_s, no grids
+n = set%grid_size()                                ! all: how many real(dp) are needed (int64)
+! ... all: get the same shared memory for c(1:n) ...
+if (rank == 0) call set%fill(c)                    ! one: read the grids into it
+! ... the others wait, and learn whether set%status was 0 ...
+call set%use_grid(c)                               ! all: evaluate the grids in c
+```
+
+- Until `use_grid` is called, PDFs are NaN. alpha_s works from the start.
+- `fill` also checks that all members have the same knots and flavours. If its `status` is not 0, no process may use the memory.
+- Only `fill` writes, so the other processes can map the memory read-only. It must stay in place as long as the set is used.
+- Caches work as usual, with at least one for each process.
+
+In C, the functions are `hoppet_lhagrid_set_open_info`, `_set_grid_size`, `_set_fill` and `_set_use_grid`. Sherpa's HOPPET interface is an example with MPI. With 101 members, each additional Sherpa process took about 60 MB instead of 370 MB.
 
 ## Information about sets
 

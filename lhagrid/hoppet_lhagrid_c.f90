@@ -192,6 +192,40 @@ contains
     h = c_loc(set)
   end function c_set_open
 
+  recursive type(c_ptr) function c_set_open_info(name) result(h) bind(c, name='hoppet_lhagrid_set_open_info')
+    character(kind=c_char), intent(in) :: name(*)
+    type(lhagrid_set), pointer :: set
+    allocate(set)
+    call lhagrid_set_load_info(set, to_fortran(name))
+    h = c_loc(set)
+  end function c_set_open_info
+
+  recursive integer(c_int64_t) function c_set_grid_size(h) bind(c, name='hoppet_lhagrid_set_grid_size')
+    type(c_ptr), value :: h
+    type(lhagrid_set), pointer :: set
+    set => get_set(h)
+    c_set_grid_size = lhagrid_set_grid_size(set)
+  end function c_set_grid_size
+
+  recursive integer(c_int) function c_set_fill(h, memory) bind(c, name='hoppet_lhagrid_set_fill')
+    type(c_ptr), value :: h, memory
+    type(lhagrid_set), pointer :: set
+    real(c_double), pointer, contiguous :: c(:)
+    set => get_set(h)
+    call c_f_pointer(memory, c, [lhagrid_set_grid_size(set)])
+    call lhagrid_set_fill(set, c)
+    c_set_fill = set%status
+  end function c_set_fill
+
+  recursive subroutine c_set_use_grid(h, memory) bind(c, name='hoppet_lhagrid_set_use_grid')
+    type(c_ptr), value :: h, memory
+    type(lhagrid_set), pointer :: set
+    real(c_double), pointer, contiguous :: c(:)
+    set => get_set(h)
+    call c_f_pointer(memory, c, [lhagrid_set_grid_size(set)])
+    call lhagrid_set_use_grid(set, c)
+  end subroutine c_set_use_grid
+
   recursive subroutine c_set_close(h) bind(c, name='hoppet_lhagrid_set_close')
     type(c_ptr), value :: h
     type(lhagrid_set), pointer :: set
@@ -250,5 +284,50 @@ contains
     set => get_set(h)
     c_set_eval_member_pid = lhagrid_set_eval_member_pid(set, int(member), int(id), x, q2)
   end function c_set_eval_member_pid
+
+  !------------------------- cache for a set -------------------------
+
+  recursive function get_cache(h) result(cache)
+    type(c_ptr), intent(in) :: h
+    type(lhagrid_cache), pointer :: cache
+    call c_f_pointer(h, cache)
+  end function get_cache
+
+  recursive type(c_ptr) function c_cache_open(set, npoints) result(h) bind(c, name='hoppet_lhagrid_cache_open')
+    type(c_ptr), value :: set
+    integer(c_int), value :: npoints
+    type(lhagrid_cache), pointer :: cache
+    type(lhagrid_set),   pointer :: s
+    s => get_set(set)
+    allocate(cache)
+    call lhagrid_cache_init(cache, s, int(npoints))
+    h = c_loc(cache)
+  end function c_cache_open
+
+  recursive subroutine c_cache_close(h) bind(c, name='hoppet_lhagrid_cache_close')
+    type(c_ptr), value :: h
+    type(lhagrid_cache), pointer :: cache
+    if (.not. c_associated(h)) return
+    cache => get_cache(h)
+    deallocate(cache)
+  end subroutine c_cache_close
+
+  recursive real(c_double) function c_cache_eval_pid(h, member, id, x, q2) bind(c, name='hoppet_lhagrid_cache_eval_pid')
+    type(c_ptr), value :: h
+    integer(c_int), value :: member, id
+    real(c_double), value :: x, q2
+    type(lhagrid_cache), pointer :: cache
+    call c_f_pointer(h, cache)         ! not get_cache: called very often
+    c_cache_eval_pid = lhagrid_cache_eval_pid(cache, int(member), int(id), x, q2)
+  end function c_cache_eval_pid
+
+  recursive real(c_double) function c_cache_alphas(h, member, q2) bind(c, name='hoppet_lhagrid_cache_alphas')
+    type(c_ptr), value :: h
+    integer(c_int), value :: member
+    real(c_double), value :: q2
+    type(lhagrid_cache), pointer :: cache
+    call c_f_pointer(h, cache)         ! not get_cache: called very often
+    c_cache_alphas = lhagrid_cache_alphas(cache, int(member), q2)
+  end function c_cache_alphas
 
 end module hoppet_lhagrid_c

@@ -11,7 +11,7 @@ int main(void) {
   char buf[64], tiny[5];
   double res[13], val = -3, x[6], q[11];
   int nx, nq, nfl, pid[6];
-  void *p = hoppet_lhagrid_open("Syn", 1);
+  void *c, *p = hoppet_lhagrid_open("Syn", 1);
   CHECK(hoppet_lhagrid_data_path(buf, 64) > 17 && !strncmp(buf, "lhagrid_test_sets", 17));
   CHECK(hoppet_lhagrid_status(p) == 0);
   if (hoppet_lhagrid_status(p) != 0) return 1;
@@ -42,6 +42,12 @@ int main(void) {
   CHECK(hoppet_lhagrid_set_eval_member_pid(p, 1, -2, 1e-4, 1.) == res[1]);
   CHECK(fabs(hoppet_lhagrid_alphas(hoppet_lhagrid_set_member(p, 1), 4.) - 0.4) < 1e-14);
   CHECK(hoppet_lhagrid_set_member(p, 2) == NULL && hoppet_lhagrid_set_member(p, -1) == NULL);
+  c = hoppet_lhagrid_cache_open(p, 8);
+  CHECK(hoppet_lhagrid_cache_eval_pid(c, 0, -2, 1e-4, 1.) == res[0]);
+  CHECK(hoppet_lhagrid_cache_eval_pid(c, 1, -2, 1e-4, 1.) == res[1]);
+  CHECK(isnan(hoppet_lhagrid_cache_eval_pid(c, 2, -2, 1e-4, 1.)));
+  CHECK(fabs(hoppet_lhagrid_cache_alphas(c, 1, 4.) - 0.4) < 1e-14);
+  hoppet_lhagrid_cache_close(c);
   hoppet_lhagrid_set_close(p);
   p = hoppet_lhagrid_set_open("NoSuchSet");
   CHECK(hoppet_lhagrid_set_status(p) == 1 && hoppet_lhagrid_set_size(p) == 0);
