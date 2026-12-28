@@ -26,6 +26,16 @@ module warnings_and_errors
   integer, parameter :: stddev_in = 0
   integer            :: stddev = stddev_in
 
+  !! Lock (from warnings_lock.cc) held while issuing a warning. Warnings can
+  !! come from several threads at once (e.g. in PDF evaluation) and the I/O
+  !! libraries of some compilers (nvfortran, AOCC flang) are not thread safe
+  interface
+    subroutine warnings_lock() bind(C,name="hoppet_warnings_lock")
+    end subroutine warnings_lock
+    subroutine warnings_unlock() bind(C,name="hoppet_warnings_unlock")
+    end subroutine warnings_unlock
+  end interface
+
 
 contains
   !---------------------------------------------------------------------
@@ -46,6 +56,11 @@ contains
     real(kind(1d0)),  intent(in), optional :: dbleval
     !--------------------------------------
 
+    ! avoid the cost of the lock once all warnings have been issued
+    if (warn_n <= 0) return
+
+    call warnings_lock()
+    ! check again, because another thread may have issued the last warning
     if (warn_n > 0) then
        warn_n = warn_n - 1
        write(stddev,'(a)', advance='no') 'WARNING in '
@@ -58,6 +73,7 @@ contains
        if (warn_n == 0) write(stddev,'(a)') &
             &'----- No more such warnings will be issued ------'
     end if
+    call warnings_unlock()
   end subroutine wae_warn_new
 
 
@@ -81,6 +97,10 @@ contains
     !--------------------------------------
     integer :: warn_index, nwarn
 
+    ! avoid the cost of the lock once all warnings have been issued
+    if (warn_id > 0 .and. mod(warn_id,base) >= max_warn) return
+
+    call warnings_lock()
     !-- generate a new warn_id
     if (warn_id <= 0) then
        n_warn_sources = n_warn_sources + 1
@@ -109,6 +129,7 @@ contains
        if (nwarn == max_warn - 1 .and. max_warn > 1) write(stddev,'(a)') &
             &'----- No more such warnings will be issued ------'
     end if
+    call warnings_unlock()
   end subroutine wae_warn_old
 
   !======================================================================

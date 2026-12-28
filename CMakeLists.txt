@@ -377,6 +377,9 @@ set(CXXINCLUDE ${CXXINCLUDE} ${PROJECT_BINARY_DIR}/src)
 #message(WARNING "CXXINCLUDE after append is ${CXXINCLUDE}\n")
 
 #  Libraries ===========================================================
+# lock used to keep the output of warnings thread safe
+list(APPEND SOURCESCXX ${PROJECT_SOURCE_DIR}/src/warnings_lock.cc)
+
 add_library(${HOPPET_DYNLIB_NAME} SHARED ${SOURCESf90} ${SOURCESf} ${SOURCESCXX})
 target_include_directories(${HOPPET_DYNLIB_NAME} PRIVATE ${CXXINCLUDE})
 target_include_directories(${HOPPET_DYNLIB_NAME} PUBLIC $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/${CMAKE_INSTALL_INCLUDEDIR}/hoppet> $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/hoppet> )
