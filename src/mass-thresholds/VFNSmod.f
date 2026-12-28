@@ -19973,7 +19973,8 @@ c     For accessing moments
 *     ------------------------------------------------------------------------
 *
       IMPLICIT NONE
-      REAL*8 x,nf,as,LL,z,y
+      REAL*8 x,nf,as,LL,z
+      REAL*8, INTENT(IN) :: y
 !      REAL*8 NSPLU,ANSPLU1,ANSPLU2
       INTEGER NN
       COMMON/VAR/ x,nf,as,LL
@@ -19993,7 +19994,8 @@ c     For accessing moments
 *     ------------------------------------------------------------------------
 *
       IMPLICIT NONE
-      REAL*8 x,nf,as,LL,z,y
+      REAL*8 x,nf,as,LL,z
+      REAL*8, INTENT(IN) :: y
 !      REAL*8 NSREG,ANSREG
       INTEGER NN
       COMMON/VAR/ x,nf,as,LL
@@ -20058,7 +20060,8 @@ c     For accessing moments
 *     ------------------------------------------------------------------------
 *
       IMPLICIT NONE
-      REAL*8 x,nf,as,LL,z,y
+      REAL*8 x,nf,as,LL,z
+      REAL*8, INTENT(IN) :: y
 !      REAL*8 GGPLU,AGGPLU
       INTEGER NN
       COMMON/VAR/ x,nf,as,LL
@@ -20078,7 +20081,8 @@ c     For accessing moments
 *     ------------------------------------------------------------------------
 *
       IMPLICIT NONE
-      REAL*8 x,nf,as,LL,z,y
+      REAL*8 x,nf,as,LL,z
+      REAL*8, INTENT(IN) :: y
       REAL*8 xx,nnf,aas,LLL
 !      REAL*8 GGREG,AGGREG0,AGGREG1,AGG
       REAL*8 AGG
@@ -20140,7 +20144,8 @@ c     For accessing moments
 *
       IMPLICIT NONE
 !      REAL*8 x,nf,as,LL,z,QG,aQg3,AQG3NF,RED0,RED1,RED
-      REAL*8 x,nf,as,LL,z,RED
+      REAL*8 x,nf,as,LL,RED
+      REAL*8, INTENT(IN) :: z
       INTEGER NN
       COMMON/VAR/ x,nf,as,LL
       COMMON/MO/ NN
@@ -20195,7 +20200,8 @@ c     For accessing moments
 *     ------------------------------------------------------------------------
 *
       IMPLICIT NONE
-      REAL*8 x,nf,as,LL,z!,PSL
+      REAL*8 x,nf,as,LL!,PSL
+      REAL*8, INTENT(IN) :: z
       INTEGER NN
       COMMON/VAR/ x,nf,as,LL
       COMMON/MO/ NN
@@ -20213,7 +20219,8 @@ c     For accessing moments
 *     ------------------------------------------------------------------------
 *
       IMPLICIT NONE
-      REAL*8 x,nf,as,LL,z!,PS
+      REAL*8 x,nf,as,LL!,PS
+      REAL*8, INTENT(IN) :: z
       INTEGER NN
       COMMON/VAR/ x,nf,as,LL
       COMMON/MO/ NN
@@ -20297,7 +20304,8 @@ c     For accessing moments
 *     ------------------------------------------------------------------------
 *
       IMPLICIT NONE
-      REAL*8 x,nf,as,LL,z!,QGL
+      REAL*8 x,nf,as,LL!,QGL
+      REAL*8, INTENT(IN) :: z
       INTEGER NN
       COMMON/VAR/ x,nf,as,LL
       COMMON/MO/ NN
@@ -20347,7 +20355,8 @@ c     For accessing moments
 *     ------------------------------------------------------------------------
 *
       IMPLICIT NONE
-      REAL*8 x,nf,as,LL,z!,GQ
+      REAL*8 x,nf,as,LL!,GQ
+      REAL*8, INTENT(IN) :: z
       INTEGER NN
       COMMON/VAR/ x,nf,as,LL
       COMMON/MO/ NN
@@ -20397,7 +20406,8 @@ c     For accessing moments
 *     ------------------------------------------------------------------------
 *
       IMPLICIT NONE
-      REAL*8 x,nf,as,LL,z!,APS1,APS2
+      REAL*8 x,nf,as,LL!,APS1,APS2
+      REAL*8, INTENT(IN) :: z
       INTEGER NN
       COMMON/VAR/ x,nf,as,LL
       COMMON/MO/ NN
@@ -20447,7 +20457,8 @@ c     For accessing moments
 *     ------------------------------------------------------------------------
 *
       IMPLICIT NONE
-      REAL*8 x,nf,as,LL,z!,AGQ
+      REAL*8 x,nf,as,LL!,AGQ
+      REAL*8, INTENT(IN) :: z
       INTEGER NN
       COMMON/VAR/ x,nf,as,LL
       COMMON/MO/ NN

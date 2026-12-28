@@ -1165,7 +1165,8 @@
 *
       IMPLICIT NONE
 *
-      REAL*8 as,LL,NF,Y,aas,LLL,NNF!,OREG
+      REAL*8 as,LL,NF,aas,LLL,NNF!,OREG
+      REAL*8, INTENT(IN) :: Y
       INTEGER N,NN
       COMMON/PAR/ aas, LLL, NNF, NN
       N=NN
@@ -1182,7 +1183,8 @@
 *
       IMPLICIT NONE
 *
-      REAL*8 as,LL,NF,Y,aas,LLL,NNF!,OPLUS1,OPLUS2
+      REAL*8 as,LL,NF,aas,LLL,NNF!,OPLUS1,OPLUS2
+      REAL*8, INTENT(IN) :: Y
       INTEGER N,NN
       COMMON/PAR/ aas, LLL, NNF, NN
       N=NN
