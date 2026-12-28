@@ -113,6 +113,14 @@ if (${CMAKE_Fortran_COMPILER_ID} MATCHES "GNU")
   )
 endif()
 
+# GNU on 32-bit x86: use SSE2 rather than x87 arithmetic, whose excess precision
+# makes results (and comparisons at the edges of tables) depend on register use
+if (CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(i.86|x86|x86_64|AMD64)$")
+  add_compile_options("$<$<COMPILE_LANG_AND_ID:Fortran,GNU>:-msse2;-mfpmath=sse>")
+  add_compile_options("$<$<COMPILE_LANG_AND_ID:C,GNU>:-msse2;-mfpmath=sse>")
+  add_compile_options("$<$<COMPILE_LANG_AND_ID:CXX,GNU>:-msse2;-mfpmath=sse>")
+endif()
+
 # Intel
 add_compile_options("$<$<COMPILE_LANG_AND_ID:Fortran,Intel>:-diag-disable 8291;-diag-disable 10448;-diag-disable 8889;-diag-disable 6717;-diag-disable 8291;-diag-disable 7712;-diag-disable 5194>")
 add_compile_options("$<$<COMPILE_LANG_AND_ID:Fortran,IntelLLVM>:-warn;-diag-disable 8291;-diag-disable 8889;-diag-disable 6717;-diag-disable 8291;-diag-disable 7712;-diag-disable 5194>")
@@ -136,7 +144,10 @@ endif()
 # NVidia
 add_compile_options("$<$<COMPILE_LANG_AND_ID:Fortran,NVHPC>:-Minform=warn;>")
 add_compile_options("$<$<COMPILE_LANG_AND_ID:Fortran,NVHPC>:-Mnofpapprox>")
-add_compile_options("$<$<COMPILE_LANG_AND_ID:Fortran,NVHPC>:-target=multicore;-stdpar=multicore>")
+# local variables on the stack, needed for thread safety (cf. -recursive for Intel)
+add_compile_options("$<$<COMPILE_LANG_AND_ID:Fortran,NVHPC>:-Mrecursive>")
+# NB: no -stdpar/-target=multicore: there are no do concurrent or OpenACC constructs to parallelise,
+# and objects built with them do not link unless the same flags are also given to the linker
 if (${CMAKE_Fortran_COMPILER_ID} MATCHES "NVHPC")
   #message(WARNING "HOPPET: ${CMAKE_Fortran_COMPILER_ID} ${COMPILER_BUG_MSG}")
   set(CMAKE_Fortran_FLAGS_DEBUG  "${CMAKE_Fortran_FLAGS_DEBUG} -g -traceback -Mbounds -Mchkptr")
@@ -149,9 +160,14 @@ if (${CMAKE_Fortran_COMPILER_ID} MATCHES "NAG")
 endif()
 
 # IBM XL
-add_compile_options("$<$<COMPILE_LANG_AND_ID:Fortran,XL>:-qfree;-qextname;-qhalt=s;-qxlf2003=polymorphic>")
+add_compile_options("$<$<COMPILE_LANG_AND_ID:Fortran,XL>:-qfree;-qextname;-qhalt=s;-qxlf2003=polymorphic:autorealloc>")
 add_compile_options("$<$<COMPILE_LANG_AND_ID:Fortran,XL>:-qstackprotect=all>")
 if (${CMAKE_Fortran_COMPILER_ID} MATCHES "XL")
+  # the XL runtime (<prefix>/lib, with the compiler in <prefix>/xlf/<version>) is outside the default
+  # library path; needed by the executables linked with the C++ compiler
+  get_filename_component(HOPPET_XL_RUNTIME_DIR "${CMAKE_Fortran_COMPILER}" DIRECTORY)
+  get_filename_component(HOPPET_XL_RUNTIME_DIR "${HOPPET_XL_RUNTIME_DIR}/../../../lib" ABSOLUTE)
+  list(APPEND CMAKE_BUILD_RPATH ${HOPPET_XL_RUNTIME_DIR} ${CMAKE_Fortran_IMPLICIT_LINK_DIRECTORIES})
   # xlf seems to be working OK in CI, so comment out the COMPILER_BUG_MSG
   #message(WARNING "HOPPET: ${CMAKE_Fortran_COMPILER_ID} ${COMPILER_BUG_MSG}")
   # GPS 2025-02-22: added -qxlf2003=polymorphic to be able to use F2003 features needed in mass_thresholds_n3lo.f90
@@ -161,6 +177,8 @@ endif()
 
 # AMD Flang
 add_compile_options("$<$<COMPILE_LANG_AND_ID:Fortran,Flang>:-Wall>")
+# local variables on the stack, needed for thread safety (cf. -recursive for Intel)
+add_compile_options("$<$<COMPILE_LANG_AND_ID:Fortran,Flang>:-Mrecursive>")
 if (${CMAKE_Fortran_COMPILER_ID} MATCHES "Flang")
   #message(WARNING "HOPPET: ${CMAKE_Fortran_COMPILER_ID} ${COMPILER_BUG_MSG}")
   set(CMAKE_Fortran_FLAGS_DEBUG  "${CMAKE_Fortran_FLAGS_DEBUG} -g")
@@ -379,7 +397,9 @@ set(CXXINCLUDE ${CXXINCLUDE} ${PROJECT_BINARY_DIR}/src)
 #  Libraries ===========================================================
 add_library(${HOPPET_DYNLIB_NAME} SHARED ${SOURCESf90} ${SOURCESf} ${SOURCESCXX})
 target_include_directories(${HOPPET_DYNLIB_NAME} PRIVATE ${CXXINCLUDE})
-target_include_directories(${HOPPET_DYNLIB_NAME} PUBLIC $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/${CMAKE_INSTALL_INCLUDEDIR}/hoppet> $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/hoppet> )
+# NB: search only the module directory of this target: the one of hoppet_static is being written
+# at the same time in parallel builds
+target_include_directories(${HOPPET_DYNLIB_NAME} PUBLIC $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/${CMAKE_INSTALL_INCLUDEDIR}/hoppet_shared> $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/hoppet> )
 set_target_properties(${HOPPET_DYNLIB_NAME} PROPERTIES OUTPUT_NAME ${HOPPET_DYNLIB_NAME}
     ARCHIVE_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}/$<0:>
     LIBRARY_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}/$<0:>
